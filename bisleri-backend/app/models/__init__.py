@@ -15,7 +15,7 @@ from .gate_pass import (
 )
 # Blinkit Inventory Portal (26 Nov 2026)
 from .inventory import (
-    BlinkitStoreMaster, WarehouseStoreMapping, InventorySubmission, InventoryEntry,
+    BlinkitStoreMaster, WarehouseStoreMapping, InventorySubmission, InventoryEntry, InventoryEntryHistory,
     InventoryOperatorWarehouse, InventoryViewerStore,
 )
 # Audit trail / Security Settings / dormant alerts (26 Nov 2026)

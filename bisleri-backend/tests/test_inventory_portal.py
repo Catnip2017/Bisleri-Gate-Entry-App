@@ -215,12 +215,16 @@ def test_guided_dropdown_template(env):
     assert [x.value for x in ws[1]][:3] == ["Date (DD/MM/YYYY)", "BIPL Warehouse Code", "Blinkit Store Code"]
     pairs = [(r[1], r[2]) for r in lists.iter_rows(min_row=2, values_only=True) if r[1]]
     assert pairs == [("WH1", "C100"), ("WH1", "C200"), ("WH2", "C100")]        # WH4 has no stores, WH3 is not his
-    assert sorted(r[4] for r in lists.iter_rows(min_row=2, values_only=True) if r[4]) == ["SKU1", "SKU2"]
+    labels = sorted(r[4] for r in lists.iter_rows(min_row=2, values_only=True) if r[4])
+    assert labels == ["SKU1 — Bisleri 1L x 12", "SKU2 — Bisleri 500ml x 24"]      # searchable by code or name
+    assert ws["A2"].value == '=IF($B2="","",Lists!$A$2)'                       # download day fills in once a warehouse is picked
+    assert lists["A2"].value.strftime("%d/%m/%Y") == inv._today().strftime("%d/%m/%Y")
     assert len(ws.data_validations.dataValidation) == 6
     # fill row 2 and 3 (columns: date, warehouse, store, sku, name(formula), qty)
     today = inv._today().strftime("%d/%m/%Y")
-    ws["A2"], ws["B2"], ws["C2"], ws["D2"], ws["F2"] = today, "WH1", "C200", "SKU2", 7
+    ws["A2"], ws["B2"], ws["C2"], ws["D2"], ws["F2"] = today, "WH1", "C200", "SKU2 — Bisleri 500ml x 24", 7   # picked label
     ws["A3"], ws["B3"], ws["C3"], ws["D3"], ws["F3"] = today, "WH2", "C200", "SKU1", 3     # WH2 does not serve C200
+    ws["A4"] = today                      # a row with only a date is an empty row, not an error
     buf = io.BytesIO(); wb.save(buf)
     r = c.post("/inventory/upload/check", files={"file": ("g.xlsx", buf.getvalue(), "application/octet-stream")})
     assert r.status_code == 200, r.text
@@ -283,3 +287,127 @@ def test_mapping_admin_endpoints(env):
     assert as_("adm").put("/inventory/mapping/NOPE", json={"stores": []}).status_code == 404
     # removing a pair never removes stock already entered
     assert as_("op1").get(f"/inventory/entries?date_from={t}&date_to={t}").json()["total"] >= 0
+
+
+def _submit(c, *lines):
+    r = c.post("/inventory/batches", json={"lines": list(lines)})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _ids(c, d1=None, d2=None, **extra):
+    d1 = d1 or inv._today().isoformat()
+    r = c.get("/inventory/entries", params={"date_from": d1, "date_to": d2 or d1, "page_size": 200, **extra})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_duplicate_warning_lists_every_repeat(env):
+    as_, _ = env
+    c = as_("op1")
+    _submit(c, line(quantity=5))                                   # already saved
+    r = c.post("/inventory/batches/duplicates", json={"lines": [
+        line(quantity=6),                       # 0: repeats the saved line
+        line(sku_code="SKU2", quantity=1),      # 1: new, but repeated below
+        line(sku_code="SKU2", quantity=2),      # 2: repeats line 1
+        line(sku_code="SKU1", store_code="C200"),   # 3: different store -> fine
+        line(quantity=0),                       # 4: invalid -> left to Submit All
+    ]})
+    assert r.status_code == 200, r.text
+    dup = {d["index"]: d for d in r.json()["duplicates"]}
+    assert sorted(dup) == [0, 1, 2]
+    assert dup[0]["saved"][0]["quantity"] == 5 and dup[0]["saved"][0]["created_by"] == "op1" and dup[0]["also_in_list"] == []
+    assert dup[1]["also_in_list"] == [2] and dup[2]["also_in_list"] == [1] and dup[1]["saved"] == []
+    # accepted duplicates are saved and counted
+    _submit(c, line(quantity=6))
+    assert _ids(c)["total_cases"] == 11
+    assert as_("bk1").post("/inventory/batches/duplicates", json={"lines": [line()]}).status_code == 403
+
+
+def test_edit_withdraw_and_history(env):
+    as_, db = env
+    from app.models.inventory import InventoryEntry
+    c = as_("op1")
+    _submit(c, line(quantity=5, batch_no="B1"))
+    e = _ids(c)["results"][0]
+    eid = e["id"]
+    assert e["edited"] is False
+    # reason is required
+    assert c.patch(f"/inventory/entries/{eid}", json={"quantity": 9}).status_code == 422
+    assert c.patch(f"/inventory/entries/{eid}", json={"quantity": 9, "reason": "x"}).status_code == 400
+    # edit quantity + clear batch -> one change_ref, two fields
+    r = c.patch(f"/inventory/entries/{eid}", json={"quantity": 9, "batch_no": "", "reason": "typo in count"})
+    assert r.status_code == 200, r.text
+    assert sorted(r.json()["changed"]) == ["product_batch_no", "quantity"]
+    assert r.json()["entry"]["edited"] is True and r.json()["entry"]["updated_by"] == "op1"
+    assert r.json()["entry"]["batch_no"] is None and r.json()["entry"]["quantity"] == 9
+    # nothing changed / bad values / bad pair / date in the past
+    assert c.patch(f"/inventory/entries/{eid}", json={"quantity": 9, "reason": "same"}).status_code == 400
+    assert c.patch(f"/inventory/entries/{eid}", json={"quantity": 0, "reason": "bad"}).status_code == 400
+    assert c.patch(f"/inventory/entries/{eid}", json={"warehouse_code": "WH2", "store_code": "C200", "reason": "pair"}).status_code == 400
+    past = (inv._today() - timedelta(days=1)).isoformat()
+    assert c.patch(f"/inventory/entries/{eid}", json={"inv_date": past, "reason": "past"}).status_code == 400
+    # moving to tomorrow works; the old date is gone
+    tomorrow = (inv._today() + timedelta(days=1)).isoformat()
+    r = c.patch(f"/inventory/entries/{eid}", json={"inv_date": tomorrow, "reason": "wanted tomorrow"})
+    assert r.status_code == 200 and r.json()["entry"]["inv_date"] == tomorrow
+    assert _ids(c)["total"] == 0 and _ids(c, tomorrow)["total"] == 1
+    # editing into a clash asks first (409), then goes through when accepted
+    _submit(c, line(inv_date=tomorrow, sku_code="SKU2", quantity=4))
+    r = c.patch(f"/inventory/entries/{eid}", json={"sku_code": "SKU2", "reason": "wrong sku"})
+    assert r.status_code == 409 and r.json()["detail"]["duplicates"][0]["quantity"] == 4
+    r = c.patch(f"/inventory/entries/{eid}", json={"sku_code": "SKU2", "reason": "wrong sku", "allow_duplicate": True})
+    assert r.status_code == 200 and r.json()["entry"]["sku_name"] == "Bisleri 500ml x 24"
+    # a line of a warehouse that is not his cannot be touched
+    other = InventoryEntry(submission_id=1, inv_date=inv._today(), store_code="C200", warehouse_code="WH3",
+                           sku_code="SKU1", sku_name="x", quantity=1, created_by="someone")
+    db.add(other); db.commit()
+    assert c.patch(f"/inventory/entries/{other.id}", json={"quantity": 2, "reason": "nope"}).status_code == 403
+    assert c.get(f"/inventory/entries/{other.id}/history").status_code == 403
+    # viewers / admin cannot edit; viewers cannot read history; admin can
+    assert as_("bk1").patch(f"/inventory/entries/{eid}", json={"quantity": 1, "reason": "abc"}).status_code == 403
+    assert as_("bk1").get(f"/inventory/entries/{eid}/history").status_code == 403
+    assert as_("adm").patch(f"/inventory/entries/{eid}", json={"quantity": 1, "reason": "abc"}).status_code == 403
+    h = as_("adm").get(f"/inventory/entries/{eid}/history")
+    assert h.status_code == 200
+    ev = h.json()["events"]
+    assert len(ev) == 3 and ev[0]["reason"] == "wrong sku" and ev[-1]["reason"] == "typo in count"
+    q = [x for x in ev[-1]["changes"] if x["field"] == "quantity"][0]
+    assert (q["old"], q["new"]) == ("5", "9") and ev[-1]["changed_by"] == "op1"
+    # withdraw: needs a reason, leaves every view / total, keeps history, only once
+    c = as_("op1")
+    assert c.post(f"/inventory/entries/{eid}/withdraw", json={"reason": ""}).status_code == 400
+    assert c.post(f"/inventory/entries/{eid}/withdraw", json={"reason": "entered by mistake"}).status_code == 200
+    assert _ids(c, tomorrow)["total"] == 1                              # only the other line is left
+    w = _ids(c, tomorrow, withdrawn="true")
+    assert w["total"] == 1 and w["results"][0]["id"] == eid and w["results"][0]["is_active"] is False
+    assert c.post(f"/inventory/entries/{eid}/withdraw", json={"reason": "again"}).status_code == 404
+    assert c.patch(f"/inventory/entries/{eid}", json={"quantity": 3, "reason": "after"}).status_code == 404
+    last = c.get(f"/inventory/entries/{eid}/history").json()["events"][0]
+    assert last["action"] == "withdraw" and last["reason"] == "entered by mistake"
+    assert as_("bk1").get("/inventory/entries", params={"date_from": tomorrow, "date_to": tomorrow, "withdrawn": "true"}).status_code == 403
+    # viewers get the latest value with an 'edited' flag only
+    vrow = as_("bk1").get("/inventory/entries", params={"date_from": tomorrow, "date_to": tomorrow}).json()["results"]
+    assert all("updated_by" not in r and "is_active" not in r for r in vrow)
+
+
+def test_sku_summary_is_one_date(env):
+    as_, _ = env
+    c = as_("op1")
+    today = inv._today().isoformat()
+    tomorrow = (inv._today() + timedelta(days=1)).isoformat()
+    _submit(c, line(quantity=5), line(quantity=7, warehouse_code="WH2"), line(sku_code="SKU2", quantity=2),
+            line(inv_date=tomorrow, quantity=100))
+    r = c.get("/inventory/sku-summary", params={"date_from": today, "date_to": tomorrow})
+    b = r.json()
+    assert b["on_date"] == tomorrow and b["total_cases"] == 100 and b["dates"] == [tomorrow, today]   # latest date; days never added
+    b = c.get("/inventory/sku-summary", params={"date_from": today, "date_to": tomorrow, "on_date": today}).json()
+    assert b["on_date"] == today and b["total_cases"] == 14
+    assert [(x["sku_code"], x["cases"], x["lines"]) for x in b["rows"]] == [("SKU1", 12, 2), ("SKU2", 2, 1)]
+    # filters apply; a date that has no stock falls back to the latest
+    b = c.get("/inventory/sku-summary", params={"date_from": today, "date_to": today, "warehouses": "WH2"}).json()
+    assert b["total_cases"] == 7
+    # viewers: names only, no codes
+    v = as_("bk1").get("/inventory/sku-summary", params={"date_from": today, "date_to": today}).json()
+    assert v["total_cases"] == 14 and all("sku_code" not in x for x in v["rows"])
+    assert c.get("/inventory/sku-summary", params={"date_from": "2020-01-01", "date_to": "2020-01-02"}).json()["rows"] == []

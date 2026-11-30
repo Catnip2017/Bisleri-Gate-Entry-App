@@ -397,7 +397,7 @@ EXPO_PUBLIC_API_URL=https://<host>:19000/api
 
 ## Database Setup & Migrations
 
-The main database is **`bisleri_ecosystem`** (set `DB_NAME` in `.env`). Schema changes are driven by the SQLAlchemy ORM models and tracked with Alembic (current head: `c4e8a1f7d2b9`; chain `ed3dc61a3e0f` → `b9e4d2a7c1f5` security → `a7c3e5d1f9b2` password policy status → `c4e8a1f7d2b9` inventory).
+The main database is **`bisleri_ecosystem`** (set `DB_NAME` in `.env`). Schema changes are driven by the SQLAlchemy ORM models and tracked with Alembic (current head: `e6a1c4d9b7f3`; chain `ed3dc61a3e0f` → `b9e4d2a7c1f5` security → `a7c3e5d1f9b2` password policy status → `c4e8a1f7d2b9` inventory).
 
 > **Notes:** the hand-written `*_migration.sql` files that were previously applied by hand are archived in `legacy_sql/` (**do not re-run them**). The old `Bisleri_01` database (main branch, 9 tables) is described by `DB Schemas/schema_bisleri_01.sql`, which is **superseded** and kept for reference only.
 
@@ -445,6 +445,8 @@ python scripts/load_inventory_masters.py --mapping Warehouse_Store_Mapping.xlsx 
 27 Nov 2026: `a7c3e5d1f9b2` (users_master.password_policy_ok / password_changed_at) now sits between the two, and the inventory revision was changed in place (operators are mapped to Blinkit stores: `inventory_operator_stores`). A database that already had the 26 Nov inventory revision: `alembic downgrade b9e4d2a7c1f5`, pull, `alembic upgrade head`, then reload the store master.
 
 30 Nov 2026: revision `d5f9b3c8a2e6` renames the inventory tables for readability (`blinkit_stores` → `blinkit_store_master`, `inventory_batches` → `inventory_submissions`, `inventory_user_warehouses` → `inventory_operator_warehouses`, `inventory_viewer_store` → `inventory_viewer_stores`, `batch_id` → `submission_id`, `batch_no` → `product_batch_no`), drops `inventory_operator_stores` and adds `warehouse_store_mapping` (which warehouse serves which Blinkit store). Operators now get their stores from that mapping; viewers see their store from every warehouse mapped to it. Maintain it in User Management → Warehouse & Stores.
+
+30 Nov 2026: revision `e6a1c4d9b7f3` lets operators correct saved stock lines: `inventory_entries` gets `updated_by`, `updated_at` and `is_active` (false = withdrawn), and the new table `inventory_entry_history` keeps one row per changed field (old value, new value, who, when, reason). Existing lines stay active. `alembic upgrade head` is all that is needed; `alembic downgrade d5f9b3c8a2e6` removes it again.
 
 The app runs before either is applied: Security pages say the update is pending and the Inventory Portal answers "not set up yet". `alembic downgrade ed3dc61a3e0f` removes both.
 

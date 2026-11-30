@@ -1000,6 +1000,12 @@ export const inventoryAPI = {
     })).data;
   },
   template: async () => (await api.get('/inventory/template', { responseType: 'blob' })).data,
+  // Saved lines: duplicate warning, edit / withdraw (reason required) with history, cases by SKU (30 Nov 2026)
+  checkDuplicates: async (payload) => (await api.post('/inventory/batches/duplicates', payload, { timeout: 120000 })).data,
+  editEntry: async (id, body) => (await api.patch(`/inventory/entries/${id}`, body)).data,
+  withdrawEntry: async (id, reason) => (await api.post(`/inventory/entries/${id}/withdraw`, { reason })).data,
+  entryHistory: async (id) => (await api.get(`/inventory/entries/${id}/history`)).data,
+  skuSummary: async (params) => (await api.get('/inventory/sku-summary', { params })).data,
   templateGuided: async () => (await api.get('/inventory/template/guided', { responseType: 'blob', timeout: 120000 })).data,
   entries: async (params) => (await api.get('/inventory/entries', { params })).data,
   exportXlsx: async (params) => (await api.get('/inventory/export', {

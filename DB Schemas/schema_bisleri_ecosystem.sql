@@ -1,9 +1,9 @@
 -- ============================================================
 --  BISLERI GATE ENTRY APP -- main database schema
 --  Database name: bisleri_ecosystem  (the app's primary DB, DB_NAME in .env)
---  PostgreSQL >= 14        Alembic revision: d5f9b3c8a2e6 (head)
+--  PostgreSQL >= 14        Alembic revision: e6a1c4d9b7f3 (head)
 --
---  Generated 2026-11-05 (Blinkit Inventory section updated 30 Nov 2026 to Alembic d5f9b3c8a2e6) from the consolidate-branch SQLAlchemy models
+--  Generated 2026-11-05 (Blinkit Inventory section updated 30 Nov 2026 to Alembic e6a1c4d9b7f3) from the consolidate-branch SQLAlchemy models
 --  (app/models/*) plus the 42 performance indexes that exist on the live database
 --  (idx_* -- these are not defined in the models). Column-for-column
 --  identical to the live bisleri_ecosystem database except one drift:
@@ -11,7 +11,7 @@
 --  Server-side column defaults (see the 'Column defaults' block near the end)
 --  mirror the live database / model defaults.
 --
---  Tables (38): alembic_version, audit_log, blinkit_store_master, copacker_assets, copacker_capture_edit_log, copacker_captures, copacker_entries, copacker_locations, copacker_quantity_edit_log, copacker_sessions, document_data, gate_pass_assets, gate_pass_cancel_reasons, gate_pass_customers, gate_pass_departments, gate_pass_events, gate_pass_headers, gate_pass_items, gate_pass_lines, gate_pass_locations, gate_pass_sequences, gate_pass_vendors, insights_data, inventory_entries, inventory_operator_warehouses, inventory_submissions, inventory_viewer_stores, item_master, location_master, mfabric_deliverychallan_data, mfabric_invoice_data, mfabric_transferorder_rgp_data, raw_materials_data, security_alerts, security_settings, user_gate_pass_locations, users_master, warehouse_store_mapping
+--  Tables (39): alembic_version, audit_log, blinkit_store_master, copacker_assets, copacker_capture_edit_log, copacker_captures, copacker_entries, copacker_locations, copacker_quantity_edit_log, copacker_sessions, document_data, gate_pass_assets, gate_pass_cancel_reasons, gate_pass_customers, gate_pass_departments, gate_pass_events, gate_pass_headers, gate_pass_items, gate_pass_lines, gate_pass_locations, gate_pass_sequences, gate_pass_vendors, insights_data, inventory_entries, inventory_entry_history, inventory_operator_warehouses, inventory_submissions, inventory_viewer_stores, item_master, location_master, mfabric_deliverychallan_data, mfabric_invoice_data, mfabric_transferorder_rgp_data, raw_materials_data, security_alerts, security_settings, user_gate_pass_locations, users_master, warehouse_store_mapping
 --
 --  Plain DDL only -- no psql meta-commands -- so it also runs through
 --  psycopg2. It stamps alembic_version so `alembic upgrade head` is a
@@ -1953,7 +1953,7 @@ ALTER TABLE public.users_master ADD COLUMN password_policy_ok boolean;
 ALTER TABLE public.users_master ADD COLUMN password_changed_at timestamp without time zone;
 
 --
--- Blinkit Inventory Portal (Alembic c4e8a1f7d2b9 + d5f9b3c8a2e6, 30 Nov 2026 -- clear names + warehouse/store mapping)
+-- Blinkit Inventory Portal (Alembic c4e8a1f7d2b9 + d5f9b3c8a2e6 + e6a1c4d9b7f3, 30 Nov 2026 -- clear names, warehouse/store mapping, edit/withdraw history)
 --
 
 ALTER TABLE public.item_master ADD COLUMN search_name character varying(255);
@@ -2006,11 +2006,30 @@ CREATE TABLE public.inventory_entries (
     mfg_date date,
     created_by character varying(50) NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_by character varying(50),
+    updated_at timestamp with time zone,
+    is_active boolean DEFAULT true NOT NULL,
     CONSTRAINT ck_inventory_entries_quantity_positive CHECK (quantity > 0)
 );
 CREATE INDEX ix_inventory_entries_submission_id ON public.inventory_entries (submission_id);
 CREATE INDEX ix_inventory_entries_date_wh ON public.inventory_entries (inv_date, warehouse_code);
 CREATE INDEX ix_inventory_entries_store_date ON public.inventory_entries (store_code, inv_date);
+
+-- One row per changed field of a saved stock line (edit) or per withdrawal. Fields of one edit share change_ref.
+CREATE TABLE public.inventory_entry_history (
+    id bigserial PRIMARY KEY,
+    entry_id bigint NOT NULL REFERENCES public.inventory_entries(id),
+    change_ref character varying(36) NOT NULL,
+    action character varying(10) NOT NULL,
+    field_name character varying(50) NOT NULL,
+    old_value character varying(255),
+    new_value character varying(255),
+    reason character varying(500) NOT NULL,
+    changed_by character varying(50) NOT NULL,
+    changed_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT ck_inventory_entry_history_action CHECK (action IN ('edit','withdraw'))
+);
+CREATE INDEX ix_inventory_entry_history_entry_id ON public.inventory_entry_history (entry_id);
 
 -- Warehouses a Bisleri Inventory Operator works for
 CREATE TABLE public.inventory_operator_warehouses (
@@ -2029,4 +2048,4 @@ CREATE INDEX ix_inventory_viewer_stores_store_code ON public.inventory_viewer_st
 --
 -- Alembic version stamp (head)
 --
-INSERT INTO public.alembic_version (version_num) VALUES ('d5f9b3c8a2e6');
+INSERT INTO public.alembic_version (version_num) VALUES ('e6a1c4d9b7f3');

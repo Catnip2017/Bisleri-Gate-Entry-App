@@ -4,7 +4,9 @@
 #   blinkit_store_master          Blinkit stores, keyed by the store code Bisleri keeps
 #   warehouse_store_mapping       which BIPL warehouse serves which Blinkit store (many-to-many)
 #   inventory_submissions         one row per "Submit All" (manual list or Excel upload)
-#   inventory_entries             one row per stock line — never edited or deleted
+#   inventory_entries             one row per stock line (stock held on a date). Operators can
+#                                 edit or withdraw a line; every change is kept in
+#   inventory_entry_history       one row per changed field: old value, new value, who, when, why
 #   inventory_operator_warehouses warehouses a Bisleri operator works for (many)
 #   inventory_viewer_stores       the ONE Blinkit store of a Blinkit viewer
 #
@@ -80,6 +82,33 @@ class InventoryEntry(Base):
     mfg_date = Column(Date, nullable=True)
     created_by = Column(String(50), nullable=False)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    # set when an operator edits the line (empty = never edited); see inventory_entry_history
+    updated_by = Column(String(50), nullable=True)
+    updated_at = Column(DateTime(timezone=True), nullable=True)
+    # False = withdrawn by an operator. The row stays (history keeps the reason) but is left
+    # out of every view, total, SKU summary and export.
+    is_active = Column(Boolean, nullable=False, default=True, server_default=expression.true())
+
+
+class InventoryEntryHistory(Base):
+    """Audit trail of saved stock lines: one row per changed field. Fields changed in the
+    same edit share a change_ref. A withdrawal is one row with field_name 'is_active'."""
+    __tablename__ = "inventory_entry_history"
+    __table_args__ = (
+        CheckConstraint("action IN ('edit','withdraw')", name="ck_inventory_entry_history_action"),
+        Index("ix_inventory_entry_history_entry_id", "entry_id"),
+    )
+
+    id = Column(_BigId, primary_key=True, autoincrement=True)
+    entry_id = Column(_BigId, ForeignKey("inventory_entries.id"), nullable=False)
+    change_ref = Column(String(36), nullable=False)        # groups the fields of one edit
+    action = Column(String(10), nullable=False)            # 'edit' | 'withdraw'
+    field_name = Column(String(50), nullable=False)        # e.g. quantity, inv_date, sku_code, is_active
+    old_value = Column(String(255), nullable=True)
+    new_value = Column(String(255), nullable=True)
+    reason = Column(String(500), nullable=False)
+    changed_by = Column(String(50), nullable=False)
+    changed_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
 class InventoryOperatorWarehouse(Base):
