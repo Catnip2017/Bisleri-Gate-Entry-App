@@ -252,6 +252,7 @@ function EntryPage({ lookups, lines, setLines, readOnly }) {
   const [checking, setChecking] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [tplBusy, setTplBusy] = useState(false);
+  const [tplGuidedBusy, setTplGuidedBusy] = useState(false);
   const [showErrors, setShowErrors] = useState(true);
   const fileRef = useRef(null);
   const set = (k, v) => { setForm((f) => ({ ...f, [k]: v })); setFErr((e) => ({ ...e, [k]: null })); };
@@ -322,6 +323,14 @@ function EntryPage({ lookups, lines, setLines, readOnly }) {
     finally { setTplBusy(false); }
   };
 
+  const downloadGuidedTemplate = async () => {
+    if (Platform.OS !== 'web') { showAlert('Template', 'Template download is available on the web version.'); return; }
+    setTplGuidedBusy(true);
+    try { saveBlob(await inventoryAPI.templateGuided(), 'Inventory_Upload_Template_Dropdown.xlsx'); }
+    catch (e) { showAlert('Template', errDetail(e).message || handleAPIError(e)); }
+    finally { setTplGuidedBusy(false); }
+  };
+
   const totalCases = lines.reduce((s, l) => s + (l.quantity || 0), 0);
   const submitAll = () => {
     if (!lines.length || readOnly) return;
@@ -381,6 +390,7 @@ function EntryPage({ lookups, lines, setLines, readOnly }) {
             </Text>
           </View>
           <Btn label="Download Template" icon="download" kind="outline" onPress={downloadTemplate} busy={tplBusy} small />
+          <Btn label="Dropdown Template" icon="arrow-drop-down-circle" kind="outline" onPress={downloadGuidedTemplate} busy={tplGuidedBusy} small />
           <Btn label="Upload Excel" icon="upload" onPress={pickFile} busy={checking} small />
           {Platform.OS === 'web' && (
             <input ref={fileRef} type="file" accept=".xlsx" onChange={onFile} style={{ display: 'none' }} data-testid="inv-file" />

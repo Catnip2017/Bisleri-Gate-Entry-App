@@ -202,6 +202,36 @@ def test_template_and_upload(env):
     assert bad.status_code == 400
 
 
+def test_guided_dropdown_template(env):
+    """The dropdown template is an extra download: plain template is untouched, lists come from the
+    mapping, and a filled file goes through the same upload check."""
+    as_, db = env
+    from openpyxl import load_workbook
+    c = as_("op1")
+    t = c.get("/inventory/template/guided")
+    assert t.status_code == 200
+    wb = load_workbook(io.BytesIO(t.content))
+    ws, lists = wb["Inventory"], wb["Lists"]
+    assert [x.value for x in ws[1]][:3] == ["Date (DD/MM/YYYY)", "BIPL Warehouse Code", "Blinkit Store Code"]
+    pairs = [(r[1], r[2]) for r in lists.iter_rows(min_row=2, values_only=True) if r[1]]
+    assert pairs == [("WH1", "C100"), ("WH1", "C200"), ("WH2", "C100")]        # WH4 has no stores, WH3 is not his
+    assert sorted(r[4] for r in lists.iter_rows(min_row=2, values_only=True) if r[4]) == ["SKU1", "SKU2"]
+    assert len(ws.data_validations.dataValidation) == 6
+    # fill row 2 and 3 (columns: date, warehouse, store, sku, name(formula), qty)
+    today = inv._today().strftime("%d/%m/%Y")
+    ws["A2"], ws["B2"], ws["C2"], ws["D2"], ws["F2"] = today, "WH1", "C200", "SKU2", 7
+    ws["A3"], ws["B3"], ws["C3"], ws["D3"], ws["F3"] = today, "WH2", "C200", "SKU1", 3     # WH2 does not serve C200
+    buf = io.BytesIO(); wb.save(buf)
+    r = c.post("/inventory/upload/check", files={"file": ("g.xlsx", buf.getvalue(), "application/octet-stream")})
+    assert r.status_code == 200, r.text
+    b = r.json()
+    assert b["total_rows"] == 2 and len(b["valid"]) == 1 and [e["row"] for e in b["errors"]] == [3]
+    assert b["valid"][0]["sku_name"] == "Bisleri 500ml x 24"
+    assert as_("bk1").get("/inventory/template/guided").status_code == 403
+    assert as_("adm").get("/inventory/template/guided").status_code == 200
+    assert as_("op1").get("/inventory/template").status_code == 200              # plain one still there
+
+
 def test_admin_can_try_entry_and_preview_viewer_layout(env):
     # 27 Nov 2026: IT Admin opens every tab; Entry can be tried but nothing is saved,
     # and the viewer layout can be previewed (data scope unchanged).

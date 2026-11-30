@@ -318,6 +318,9 @@ def submit_batch(payload: BatchIn, db: Session = Depends(get_db),
 # ── Excel template + upload check ─────────────────────────────────────────────
 TEMPLATE_HEADERS = ["Date (DD/MM/YYYY)", "Blinkit Store Code", "BIPL Warehouse Code", "SKU Code (Item number)",
                     "SKU Name", "Quantity (cases)", "Batch (optional)", "Manufacturing Date (optional)"]
+# the dropdown template is read by header name, so its warehouse-first order is fine
+TEMPLATE_HEADERS_GUIDED = ["Date (DD/MM/YYYY)", "BIPL Warehouse Code", "Blinkit Store Code", "SKU Code (Item number)",
+                           "SKU Name", "Quantity (cases)", "Batch (optional)", "Manufacturing Date (optional)"]
 
 
 @router.get("/template")
@@ -369,6 +372,112 @@ def download_template(db: Session = Depends(get_db), current_user: UsersMaster =
     return StreamingResponse(
         buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": 'attachment; filename="Inventory_Upload_Template.xlsx"'},
+    )
+
+
+@router.get("/template/guided")
+def download_guided_template(db: Session = Depends(get_db), current_user: UsersMaster = Depends(get_current_user)):
+    """Dropdown template: every choice is picked from a list, nothing to type except
+    Quantity, Batch and Mfg date. The store list follows the warehouse picked on the
+    same row (warehouse -> store mapping). The plain template stays as it is."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.utils import get_column_letter
+    from openpyxl.worksheet.datavalidation import DataValidation
+
+    scope = user_scope(db, current_user)
+    if scope["kind"] not in ("operator", "admin"):
+        raise HTTPException(status_code=403, detail="Only Bisleri Inventory Operators can upload inventory")
+    pairs = sorted(scope["pairs"])                      # (warehouse, store), grouped by warehouse
+    if not pairs:
+        raise HTTPException(status_code=400, detail="No Blinkit stores are mapped to your warehouses yet — ask IT Admin to map them")
+    wh_codes = sorted({w for (w, _) in pairs})
+    store_codes = sorted({s for (_, s) in pairs})
+    wh = _wh_names(db, wh_codes)
+    stores = _store_names(db, store_codes)
+    skus = db.query(ItemMaster.Item_number, ItemMaster.Product_name).order_by(ItemMaster.Product_name, ItemMaster.Item_number).all()
+    today = _today()
+    n_dates, last = 14, MAX_UPLOAD_ROWS + 1
+    nP, nS, nW = len(pairs), max(len(skus), 1), len(wh_codes)
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Inventory"
+    ws.append(TEMPLATE_HEADERS_GUIDED)
+    for c in ws[1]:
+        c.font = Font(bold=True, color="FFFFFF")
+        c.fill = PatternFill("solid", fgColor="0F6B46")
+        c.alignment = Alignment(wrap_text=True, vertical="center")
+    ws.row_dimensions[1].height = 32
+    for i, w in enumerate([18, 20, 18, 22, 38, 16, 18, 26], start=1):
+        ws.column_dimensions[get_column_letter(i)].width = w
+    ws.freeze_panes = "A2"
+
+    lists = wb.create_sheet("Lists")
+    lists.append(["Dates", "Warehouse", "Store (for that warehouse)", None, "SKU Code", "SKU Name", None,
+                  "Warehouse code", "Warehouse name", None, "Store code", "Store name"])
+    for c in lists[1]:
+        c.font = Font(bold=True)
+    for i in range(n_dates):
+        lists.cell(row=2 + i, column=1, value=today + timedelta(days=i)).number_format = "DD/MM/YYYY"
+    for i, (w, s) in enumerate(pairs):
+        lists.cell(row=2 + i, column=2, value=w)
+        lists.cell(row=2 + i, column=3, value=s)
+    for i, (c, n) in enumerate(skus):
+        lists.cell(row=2 + i, column=5, value=c)
+        lists.cell(row=2 + i, column=6, value=n or "")
+    for i, c in enumerate(wh_codes):
+        lists.cell(row=2 + i, column=8, value=c)
+        lists.cell(row=2 + i, column=9, value=wh.get(c) or "")
+    for i, c in enumerate(store_codes):
+        lists.cell(row=2 + i, column=11, value=c)
+        lists.cell(row=2 + i, column=12, value=stores.get(c) or "")
+    for col, w in zip("ABCEFHIKL", [14, 14, 24, 14, 40, 16, 30, 14, 28]):
+        lists.column_dimensions[col].width = w
+
+    def add_dv(dv, rng):
+        dv.showErrorMessage = True
+        ws.add_data_validation(dv)
+        dv.add(rng)
+
+    add_dv(DataValidation(type="list", formula1=f"=Lists!$A$2:$A${n_dates + 1}", allow_blank=False,
+                          errorTitle="Pick a date", error="Choose today or a coming date from the list."), f"A2:A{last}")
+    add_dv(DataValidation(type="list", formula1=f"=Lists!$H$2:$H${nW + 1}", allow_blank=False,
+                          errorTitle="Pick a warehouse", error="Choose one of your warehouses from the list."), f"B2:B{last}")
+    add_dv(DataValidation(
+        type="list", allow_blank=False,
+        formula1=f"=OFFSET(Lists!$C$1,MATCH($B2,Lists!$B$2:$B${nP + 1},0),0,COUNTIF(Lists!$B$2:$B${nP + 1},$B2),1)",
+        errorTitle="Pick a store", error="Pick the warehouse first, then a store served by that warehouse."), f"C2:C{last}")
+    add_dv(DataValidation(type="list", formula1=f"=Lists!$E$2:$E${nS + 1}", allow_blank=False,
+                          errorTitle="Pick a SKU", error="Choose a SKU code from the list."), f"D2:D{last}")
+    add_dv(DataValidation(type="whole", operator="greaterThanOrEqual", formula1="1", allow_blank=False,
+                          errorTitle="Quantity", error="Enter whole cases, 1 or more."), f"F2:F{last}")
+    add_dv(DataValidation(type="date", operator="lessThanOrEqual", formula1="TODAY()", allow_blank=True,
+                          errorTitle="Manufacturing date", error="Enter a date up to today, as DD/MM/YYYY."), f"H2:H{last}")
+    grey = PatternFill("solid", fgColor="EDEDED")
+    for r in range(2, last + 1):
+        ws.cell(row=r, column=1).number_format = "DD/MM/YYYY"
+        ws.cell(row=r, column=8).number_format = "DD/MM/YYYY"
+        e = ws.cell(row=r, column=5, value=f'=IF($D{r}="","",IFERROR(INDEX(Lists!$F$2:$F${nS + 1},MATCH($D{r},Lists!$E$2:$E${nS + 1},0)),""))')
+        e.fill = grey
+
+    notes = wb.create_sheet("How to fill")
+    for line in [
+        "Fill each row left to right. Click a cell and use its arrow to pick the value from the list.",
+        f"Date: pick today or one of the next {n_dates - 1} days.",
+        "BIPL Warehouse Code: pick your warehouse.  Blinkit Store Code: the list shows only the stores served by the warehouse picked on the same row.",
+        "SKU Code: pick from the list. SKU Name (grey) fills itself - do not type in it.",
+        "Quantity: whole cases, 1 or more.  Batch is typed (optional).  Manufacturing Date is optional, up to today.",
+        "The lists are fixed when this file is downloaded. If warehouses, stores or SKUs change, download a fresh template.",
+        "Pasting over cells skips the dropdown checks - the upload still checks every row and lists the ones with errors.",
+        f"Maximum {MAX_UPLOAD_ROWS} rows per file.",
+    ]:
+        notes.append([line])
+    notes.column_dimensions["A"].width = 130
+    buf = io.BytesIO(); wb.save(buf); buf.seek(0)
+    return StreamingResponse(
+        buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="Inventory_Upload_Template_Dropdown.xlsx"'},
     )
 
 

@@ -1000,6 +1000,7 @@ export const inventoryAPI = {
     })).data;
   },
   template: async () => (await api.get('/inventory/template', { responseType: 'blob' })).data,
+  templateGuided: async () => (await api.get('/inventory/template/guided', { responseType: 'blob', timeout: 120000 })).data,
   entries: async (params) => (await api.get('/inventory/entries', { params })).data,
   exportXlsx: async (params) => (await api.get('/inventory/export', {
     params, responseType: 'blob', timeout: 180000,
