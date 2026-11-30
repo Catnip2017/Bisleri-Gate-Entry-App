@@ -1,6 +1,6 @@
 // app/rpa/index.js
-// RPA Process domain selector.
-// Finance is LIVE (2 processes) — other domains remain coming-soon tiles.
+// Automation domain selector (renamed from "RPA Processes", 30 Nov 2026).
+// Finance is LIVE (3 processes) — other domains remain coming-soon tiles.
 import React from 'react';
 import {
   View,
@@ -32,7 +32,7 @@ const DOMAINS = [
     accentColor: '#0F6B46',
     iconBg: '#E6F1EC',
     route: '/rpa/finance',
-    processCount: 2,
+    processCount: 3,   // Vendor Payment Advice, Monthly Sales Invoice, Blinkit Sales Invoice
   },
   {
     key: 'sales',
@@ -56,7 +56,7 @@ export default function RpaScreen() {
   const router = useRouter();
 
   return (
-    <AppShell title="RPA Processes" backLabel="Admin Hub">
+    <AppShell title="Automation" backLabel="Admin Hub">
     <ScrollView
       style={styles.container}
       contentContainerStyle={{ flexGrow: 1 }}

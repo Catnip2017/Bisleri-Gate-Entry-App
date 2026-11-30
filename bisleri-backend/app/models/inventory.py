@@ -1,12 +1,16 @@
-# app/models/inventory.py - Blinkit Inventory Portal (26 Nov 2026, store master
-# version agreed 26 Nov 2026).
+# app/models/inventory.py - Blinkit Inventory Portal (26 Nov 2026; tables renamed
+# and warehouse/store mapping added 30 Nov 2026 so names read clearly in the DB).
 #
-#   blinkit_stores             Blinkit stores, keyed by the store code Bisleri keeps
-#   inventory_batches          one row per "Submit All" (manual list or Excel upload)
-#   inventory_entries          one row per stock line — never edited or deleted
-#   inventory_user_warehouses  warehouses an operator / viewer is mapped to (many)
-#   inventory_operator_stores  Blinkit stores an operator enters stock for (many)
-#   inventory_viewer_store     the ONE Blinkit store of a Blinkit viewer
+#   blinkit_store_master          Blinkit stores, keyed by the store code Bisleri keeps
+#   warehouse_store_mapping       which BIPL warehouse serves which Blinkit store (many-to-many)
+#   inventory_submissions         one row per "Submit All" (manual list or Excel upload)
+#   inventory_entries             one row per stock line — never edited or deleted
+#   inventory_operator_warehouses warehouses a Bisleri operator works for (many)
+#   inventory_viewer_stores       the ONE Blinkit store of a Blinkit viewer
+#
+# What a user may enter / see follows from the mapping (30 Nov 2026):
+#   operator -> his warehouses -> the stores mapped to those warehouses
+#   viewer   -> his store      -> the warehouses mapped to that store
 #
 # SKUs come from item_master (SKU = item_number) and warehouses from
 # location_master (both already in bisleri_ecosystem).
@@ -21,8 +25,8 @@ from app.database import Base
 _BigId = BigInteger().with_variant(Integer, "sqlite")
 
 
-class BlinkitStore(Base):
-    __tablename__ = "blinkit_stores"
+class BlinkitStoreMaster(Base):
+    __tablename__ = "blinkit_store_master"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     store_code = Column(String(50), nullable=False, unique=True)   # code Bisleri maintains for the store
@@ -31,8 +35,21 @@ class BlinkitStore(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
-class InventoryBatch(Base):
-    __tablename__ = "inventory_batches"
+class WarehouseStoreMapping(Base):
+    """Which BIPL warehouse serves which Blinkit store. Many-to-many: a warehouse
+    serves several stores and a store can be served by several warehouses.
+    Entries are not tied to this table, so removing a pair never touches old stock."""
+    __tablename__ = "warehouse_store_mapping"
+    __table_args__ = (Index("ix_warehouse_store_mapping_store_code", "store_code"),)
+
+    warehouse_code = Column(String(50), ForeignKey("location_master.warehouse_code"), primary_key=True)
+    store_code = Column(String(50), ForeignKey("blinkit_store_master.store_code"), primary_key=True)
+    created_by = Column(String(50), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class InventorySubmission(Base):
+    __tablename__ = "inventory_submissions"
 
     id = Column(_BigId, primary_key=True, autoincrement=True)
     source = Column(String(10), nullable=False)            # 'manual' | 'upload'
@@ -51,39 +68,29 @@ class InventoryEntry(Base):
     )
 
     id = Column(_BigId, primary_key=True, autoincrement=True)
-    batch_id = Column(_BigId, ForeignKey("inventory_batches.id"), nullable=False, index=True)
+    submission_id = Column(_BigId, ForeignKey("inventory_submissions.id"), nullable=False, index=True)
     inv_date = Column(Date, nullable=False)
-    store_code = Column(String(50), ForeignKey("blinkit_stores.store_code"), nullable=False)
+    store_code = Column(String(50), ForeignKey("blinkit_store_master.store_code"), nullable=False)
     warehouse_code = Column(String(50), ForeignKey("location_master.warehouse_code"), nullable=False)
     warehouse_name = Column(String(255), nullable=True)     # copied from location_master on save
     sku_code = Column(String(255), ForeignKey("item_master.item_number"), nullable=False)  # = item_number
     sku_name = Column(String(255), nullable=True)           # copy of item_master.product_name
     quantity = Column(Integer, nullable=False)              # cases, whole number
-    batch_no = Column(String(100), nullable=True)
+    product_batch_no = Column(String(100), nullable=True)   # the product's batch (optional)
     mfg_date = Column(Date, nullable=True)
     created_by = Column(String(50), nullable=False)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
-class InventoryUserWarehouse(Base):
-    __tablename__ = "inventory_user_warehouses"
+class InventoryOperatorWarehouse(Base):
+    __tablename__ = "inventory_operator_warehouses"
 
     username = Column(String(50), ForeignKey("users_master.username", ondelete="CASCADE"), primary_key=True)
     warehouse_code = Column(String(50), ForeignKey("location_master.warehouse_code"), primary_key=True)
 
 
-class InventoryOperatorStore(Base):
-    """Blinkit stores an operator enters stock for (27 Nov 2026 — replaced the
-    operator -> Blinkit user mapping, so operators can be set up before any
-    Blinkit user exists)."""
-    __tablename__ = "inventory_operator_stores"
-
-    operator_username = Column(String(50), ForeignKey("users_master.username", ondelete="CASCADE"), primary_key=True)
-    store_code = Column(String(50), ForeignKey("blinkit_stores.store_code"), primary_key=True)
-
-
 class InventoryViewerStore(Base):
-    __tablename__ = "inventory_viewer_store"
+    __tablename__ = "inventory_viewer_stores"
 
     username = Column(String(50), ForeignKey("users_master.username", ondelete="CASCADE"), primary_key=True)
-    store_code = Column(String(50), ForeignKey("blinkit_stores.store_code"), nullable=False, index=True)
+    store_code = Column(String(50), ForeignKey("blinkit_store_master.store_code"), nullable=False, index=True)

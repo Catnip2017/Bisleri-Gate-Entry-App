@@ -389,7 +389,7 @@ const AssignAccessScreen = ({ initialUser = null }) => {
     if (needsInventoryScope(userRoles)) {
       try {
         const a = await inventoryAPI.getAccess(user.username);
-        inv = { warehouses: a.warehouses || [], stores: a.stores || [], store_code: a.store_code || '' };
+        inv = { warehouses: a.warehouses || [], store_code: a.store_code || '' };
       } catch (e) {
         console.error('Failed to load inventory access:', e);
       }
@@ -652,10 +652,9 @@ const AssignAccessScreen = ({ initialUser = null }) => {
       const hadInv = needsInventoryScope((selectedUser.role || '').split(',').map(r => r.trim()));
       if (needsInv || hadInv) {
         await inventoryAPI.setAccess(selectedUser.username, needsInv ? {
-          warehouses: invScope.warehouses,
-          stores: roles.includes(INV_OPERATOR) ? invScope.stores : [],
+          warehouses: roles.includes(INV_OPERATOR) ? invScope.warehouses : [],
           store_code: roles.includes(INV_VIEWER) ? invScope.store_code : null,
-        } : { warehouses: [], stores: [], store_code: null }, reason);
+        } : { warehouses: [], store_code: null }, reason);
       }
 
       // Update personal details

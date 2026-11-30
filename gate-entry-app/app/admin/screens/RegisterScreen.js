@@ -221,8 +221,7 @@ export default function RegisterScreen() {
         ...(form.email?.trim() && { email: form.email.trim() }),
         ...(form.phone_number?.trim() && { phone_number: form.phone_number.trim() }),
         ...(needsInv && {
-          inventory_warehouses: invScope.warehouses,
-          inventory_stores: roles.includes(INV_OPERATOR) ? invScope.stores : [],
+          inventory_warehouses: roles.includes(INV_OPERATOR) ? invScope.warehouses : [],
           store_code: roles.includes(INV_VIEWER) ? invScope.store_code : null,
         }),
       };
@@ -284,8 +283,7 @@ export default function RegisterScreen() {
     ...((needsGuardGPLoc || needsGP) ? [['Gate Pass Locations', gpLocSelections.map(g => g.location_code).join(', ') || '—']] : []),
     ...(needsCP ? [['Co Packer location', form.copackerLocation || '—']] : []),
     ...(roles.includes(INV_VIEWER) ? [['Blinkit store', invScope.store_code || '—']] : []),
-    ...(needsInv ? [['Inventory warehouses', invScope.warehouses.join(', ') || '—']] : []),
-    ...(roles.includes(INV_OPERATOR) ? [['Blinkit stores', invScope.stores.join(', ') || '—']] : []),
+    ...(roles.includes(INV_OPERATOR) ? [['Inventory warehouses', invScope.warehouses.join(', ') || '—']] : []),
   ];
 
   return (

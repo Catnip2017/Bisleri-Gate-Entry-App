@@ -25,15 +25,13 @@ class UserCreate(BaseModel):
     department: Optional[str] = None
     gate_pass_locations: Optional[List[GatePassLocationAssignment]] = None
     # Blinkit Inventory Portal mapping (26 Nov 2026)
-    inventory_warehouses: Optional[List[str]] = None   # operator + viewer
-    inventory_stores: Optional[List[str]] = None       # operator only (blinkit_stores.store_code)
-    store_code: Optional[str] = None                   # viewer only (blinkit_stores.store_code)
+    inventory_warehouses: Optional[List[str]] = None   # operator only; the stores follow from the warehouse/store mapping
+    store_code: Optional[str] = None                   # viewer only (blinkit_store_master.store_code)
 
 
 class InventoryAccessUpdate(BaseModel):
-    warehouses: List[str] = []
-    stores: List[str] = []
-    store_code: Optional[str] = None
+    warehouses: List[str] = []          # operator only
+    store_code: Optional[str] = None    # viewer only
 
 class UserResponse(BaseModel):
     username: str

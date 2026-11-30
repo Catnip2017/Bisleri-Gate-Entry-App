@@ -437,11 +437,14 @@ Move an existing database forward with `alembic upgrade head` (it applies only t
 ```bash
 cd bisleri-backend
 alembic upgrade b9e4d2a7c1f5   # audit trail, users_master.created_at/last_seen_at, Security Settings, alerts
-alembic upgrade head           # Blinkit Inventory Portal (item_master columns, blinkit_stores, inventory_*)
+alembic upgrade head           # Blinkit Inventory Portal (item_master columns, blinkit_store_master, warehouse_store_mapping, inventory_*)
 python scripts/load_inventory_masters.py --items FG_Item_Master.xlsx --stores Blinkit_Stores.xlsx
+python scripts/load_inventory_masters.py --mapping Warehouse_Store_Mapping.xlsx   # Warehouse Code | Store Code (client's Excel)
 ```
 
 27 Nov 2026: `a7c3e5d1f9b2` (users_master.password_policy_ok / password_changed_at) now sits between the two, and the inventory revision was changed in place (operators are mapped to Blinkit stores: `inventory_operator_stores`). A database that already had the 26 Nov inventory revision: `alembic downgrade b9e4d2a7c1f5`, pull, `alembic upgrade head`, then reload the store master.
+
+30 Nov 2026: revision `d5f9b3c8a2e6` renames the inventory tables for readability (`blinkit_stores` → `blinkit_store_master`, `inventory_batches` → `inventory_submissions`, `inventory_user_warehouses` → `inventory_operator_warehouses`, `inventory_viewer_store` → `inventory_viewer_stores`, `batch_id` → `submission_id`, `batch_no` → `product_batch_no`), drops `inventory_operator_stores` and adds `warehouse_store_mapping` (which warehouse serves which Blinkit store). Operators now get their stores from that mapping; viewers see their store from every warehouse mapped to it. Maintain it in User Management → Warehouse & Stores.
 
 The app runs before either is applied: Security pages say the update is pending and the Inventory Portal answers "not set up yet". `alembic downgrade ed3dc61a3e0f` removes both.
 

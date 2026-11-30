@@ -2,9 +2,13 @@
 Load the Blinkit Inventory Portal masters into bisleri_ecosystem (26 Nov 2026).
 
   --items  FG_Item_Master.xlsx   -> item_master (upsert on item_number)
-  --stores Blinkit_Stores.xlsx   -> blinkit_stores (upsert on store_code)
+  --stores Blinkit_Stores.xlsx   -> blinkit_store_master (upsert on store_code)
+  --mapping Warehouse_Store_Mapping.xlsx -> warehouse_store_mapping (which BIPL
+                                    warehouse serves which Blinkit store)
 
-Needs migration c4e8a1f7d2b9 (alembic upgrade head) first. Safe to run again:
+Needs the inventory migrations (alembic upgrade head) first. Load the items and
+stores BEFORE (or in the same run as) the mapping: every warehouse code must be
+in location_master and every store code in the store master. Safe to run again:
 existing rows are updated, nothing is deleted. Use --dry-run to only check the
 files and print what would happen.
 
@@ -14,10 +18,15 @@ Item Excel columns (first sheet, row 1 = headers, as in FG_Item_Master.xlsx):
   Packing group | Item group
 Store Excel columns: Store Code | Store Name   (create a blank one with
   --stores-template Blinkit_Stores.xlsx)
+Mapping Excel columns: Warehouse Code | Store Code   (one row per pair; a
+  warehouse can appear many times and so can a store). The mapping is ADDED to
+  what is already there; nothing is removed (use User Management > Warehouse &
+  Stores to remove a pair).
 
 Run from the bisleri-backend folder:
     python scripts/load_inventory_masters.py --items "C:\\path\\FG_Item_Master.xlsx" --dry-run
     python scripts/load_inventory_masters.py --items FG_Item_Master.xlsx --stores Blinkit_Stores.xlsx
+    python scripts/load_inventory_masters.py --mapping Warehouse_Store_Mapping.xlsx --dry-run
 """
 import argparse
 import os
@@ -42,6 +51,12 @@ ITEM_COLUMNS = {
     "productlifecyclestate": ("product_lifecycle_state", 50),
     "packinggroup": ("packing_group", 100),
     "itemgroup": ("item_group", 20),
+}
+MAPPING_COLUMNS = {
+    "warehousecode": ("warehouse_code", 50),
+    "biplwarehousecode": ("warehouse_code", 50),
+    "storecode": ("store_code", 50),
+    "blinkitstorecode": ("store_code", 50),
 }
 STORE_COLUMNS = {
     "storecode": ("store_code", 50),
@@ -98,6 +113,38 @@ def read_sheet(path, mapping, key):
     return out, problems, sorted(idx)
 
 
+def read_mapping(path):
+    """(pairs, problems) from the mapping Excel — two columns, one pair per row."""
+    from openpyxl import load_workbook
+    wb = load_workbook(path, read_only=True, data_only=True)
+    rows = wb.worksheets[0].iter_rows(values_only=True)
+    header = next(rows, None) or []
+    idx = {}
+    for i, h in enumerate(header):
+        m = MAPPING_COLUMNS.get(_norm(h))
+        if m and m[0] not in idx:
+            idx[m[0]] = i
+    for need in ("warehouse_code", "store_code"):
+        if need not in idx:
+            raise SystemExit(f"{os.path.basename(path)}: no '{need.replace('_', ' ').title()}' column found in row 1.")
+    pairs, problems, seen = [], [], set()
+    for rnum, r in enumerate(rows, start=2):
+        if not r or all(v is None or str(v).strip() == "" for v in r):
+            continue
+        w = _cell(r[idx["warehouse_code"]]) if idx["warehouse_code"] < len(r) else None
+        s = _cell(r[idx["store_code"]]) if idx["store_code"] < len(r) else None
+        if not w or not s:
+            problems.append(f"row {rnum}: warehouse code or store code is empty - skipped")
+            continue
+        pair = (w, s.upper())
+        if pair in seen:
+            problems.append(f"row {rnum}: {pair[0]} / {pair[1]} is repeated - ignored")
+            continue
+        seen.add(pair)
+        pairs.append(pair)
+    return pairs, problems
+
+
 def upsert(cur, table, key, recs, cols):
     from psycopg2.extras import execute_values
     sets = ", ".join(f"{c} = EXCLUDED.{c}" for c in cols if c != key)
@@ -128,14 +175,15 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--items", help="FG_Item_Master.xlsx")
     ap.add_argument("--stores", help="Blinkit stores Excel (Store Code, Store Name)")
+    ap.add_argument("--mapping", help="Warehouse and store mapping Excel (Warehouse Code, Store Code)")
     ap.add_argument("--dry-run", action="store_true", help="check the files only, change nothing")
     ap.add_argument("--stores-template", metavar="FILE", help="write a blank stores Excel and stop")
     args = ap.parse_args()
     if args.stores_template:
         stores_template(args.stores_template)
         return
-    if not args.items and not args.stores:
-        ap.error("give --items and/or --stores")
+    if not args.items and not args.stores and not args.mapping:
+        ap.error("give --items, --stores and/or --mapping")
 
     jobs = []
     if args.items:
@@ -143,7 +191,16 @@ def main():
         jobs.append(("item_master", "item_number", recs, probs, cols, args.items))
     if args.stores:
         recs, probs, cols = read_sheet(args.stores, STORE_COLUMNS, "store_code")
-        jobs.append(("blinkit_stores", "store_code", recs, probs, cols, args.stores))
+        jobs.append(("blinkit_store_master", "store_code", recs, probs, cols, args.stores))
+
+    mapping = None
+    if args.mapping:
+        mapping = read_mapping(args.mapping)
+        print(f"{os.path.basename(args.mapping)}: {len(mapping[0])} pair(s) for warehouse_store_mapping")
+        for p in mapping[1][:50]:
+            print(f"  ! {p}")
+        if len(mapping[1]) > 50:
+            print(f"  ... and {len(mapping[1]) - 50} more")
 
     for table, key, recs, probs, cols, path in jobs:
         print(f"{os.path.basename(path)}: {len(recs)} row(s) for {table} (columns: {', '.join(cols)})")
@@ -161,14 +218,34 @@ def main():
                             password=settings.DB_PASSWORD, dbname=settings.DB_NAME)
     try:
         with conn, conn.cursor() as cur:
-            cur.execute("SELECT to_regclass('public.blinkit_stores') IS NOT NULL")
+            cur.execute("SELECT to_regclass('public.blinkit_store_master') IS NOT NULL")
             if not cur.fetchone()[0]:
-                raise SystemExit("blinkit_stores does not exist — run 'alembic upgrade head' first.")
+                raise SystemExit("blinkit_store_master does not exist — run 'alembic upgrade head' first.")
             for table, key, recs, _, cols, _ in jobs:
                 if not recs:
                     continue
                 new, upd = upsert(cur, table, key, recs, cols)
                 print(f"{table}: {new} added, {upd} updated.")
+            if mapping and mapping[0]:
+                cur.execute("SELECT warehouse_code FROM location_master")
+                wh_ok = {r[0] for r in cur.fetchall()}
+                cur.execute("SELECT store_code FROM blinkit_store_master")
+                st_ok = {r[0] for r in cur.fetchall()}
+                good = [(w, s) for (w, s) in mapping[0] if w in wh_ok and s in st_ok]
+                for (w, s) in mapping[0]:
+                    if w not in wh_ok:
+                        print(f"  ! warehouse '{w}' is not in location_master - pair with {s} skipped")
+                    elif s not in st_ok:
+                        print(f"  ! store '{s}' is not in blinkit_store_master - pair with {w} skipped")
+                if good:
+                    from psycopg2.extras import execute_values
+                    cur.execute("SELECT COUNT(*) FROM warehouse_store_mapping")
+                    before = cur.fetchone()[0]
+                    execute_values(cur, "INSERT INTO warehouse_store_mapping (warehouse_code, store_code, created_by) "
+                                        "VALUES %s ON CONFLICT DO NOTHING", [(w, s, "excel-load") for (w, s) in good])
+                    cur.execute("SELECT COUNT(*) FROM warehouse_store_mapping")
+                    added = cur.fetchone()[0] - before
+                    print(f"warehouse_store_mapping: {added} added, {len(good) - added} already there.")
         print("Done.")
     finally:
         conn.close()

@@ -45,8 +45,7 @@ def _snap(db: Session, user: UsersMaster) -> dict:
     # Inventory tables are only touched for portal roles (they may not exist yet).
     if {INVENTORY_OPERATOR, INVENTORY_VIEWER} & set(normalize_roles(user.role)):
         acc = inventory_get_access(db, user.username)
-        out.update({"inventory_warehouses": acc["warehouses"], "inventory_stores": acc["stores"],
-                    "inventory_store": acc["store_code"]})
+        out.update({"inventory_warehouses": acc["warehouses"], "inventory_store": acc["store_code"]})
     return out
 
 # Set up logging
@@ -177,11 +176,11 @@ def register_user(
         # Blinkit Inventory Portal mapping (validated; same transaction).
         # Only for portal roles — a brand-new user has no rows to clear, and
         # this keeps Register working on a DB that hasn't had the inventory
-        # migration (c4e8a1f7d2b9) applied yet.
+        # migration (c4e8a1f7d2b9 / d5f9b3c8a2e6) applied yet.
         if {INVENTORY_OPERATOR, INVENTORY_VIEWER} & set(normalize_roles(new_user.role)):
             inventory_set_access(
                 db, new_user.username, new_user.role,
-                user.inventory_warehouses, user.inventory_stores, user.store_code,
+                user.inventory_warehouses, user.store_code,
             )
 
         # Gate Pass locations -> junction table; users_master.gate_pass_location
@@ -627,14 +626,17 @@ def put_inventory_access(
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     before = inventory_get_access(db, username)
-    inventory_set_access(db, username, user.role, payload.warehouses, payload.stores, payload.store_code)
+    inventory_set_access(db, username, user.role, payload.warehouses, payload.store_code)
     db.flush()
-    changes = diff(before, inventory_get_access(db, username))
+    after = inventory_get_access(db, username)
+    # only what is stored for the user is audited (derived lists follow the mapping)
+    changes = diff({k: before[k] for k in ("warehouses", "store_code")},
+                   {k: after[k] for k in ("warehouses", "store_code")})
     if changes:
         audit(db, current_user.username, "inventory_access_changed", username, {"changes": changes},
               _reason(x_audit_reason), client_ip(request))
     db.commit()
-    return inventory_get_access(db, username)
+    return after
 
 
 # ✅ Users overview — IT Admin only (25 Nov 2026, User Management "Users" tab)

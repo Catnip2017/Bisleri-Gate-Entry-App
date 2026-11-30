@@ -230,13 +230,23 @@ let lineSeq = 1;
 
 function EntryPage({ lookups, lines, setLines, readOnly }) {
   const today = lookups.today;
-  const whOptions = lookups.warehouses.map((w) => ({ value: w.code, label: w.name ? `${w.code} — ${w.name}` : w.code }));
-  const storeOptions = lookups.stores.map((c) => ({ value: c.code, label: c.label }));
+  // Warehouse/store mapping (30 Nov 2026): each list only offers what fits the other pick.
+  const pairs = lookups.pairs || [];
+  const storesOf = (wh) => pairs.filter((p) => p.warehouse_code === wh).map((p) => p.store_code);
+  const whsOf = (st) => pairs.filter((p) => p.store_code === st).map((p) => p.warehouse_code);
   const storeName = (code) => lookups.stores.find((c) => c.code === code)?.name || '';
   const whName = (code) => lookups.warehouses.find((w) => w.code === code)?.name || '';
+  const fmtWh = (w) => ({ value: w.code, label: w.name ? `${w.code} — ${w.name}` : w.code });
+  const initWh = lookups.warehouses.length === 1 ? lookups.warehouses[0].code : null;
+  const initStores = initWh ? storesOf(initWh) : [];
 
-  const blank = { inv_date: today, store_code: storeOptions.length === 1 ? storeOptions[0].value : null, warehouse_code: whOptions.length === 1 ? whOptions[0].value : null, sku: null, quantity: '', batch_no: '', mfg_date: null };
+  const blank = { inv_date: today, store_code: initStores.length === 1 ? initStores[0] : null, warehouse_code: initWh, sku: null, quantity: '', batch_no: '', mfg_date: null };
   const [form, setForm] = useState(blank);
+  const whOptions = lookups.warehouses
+    .filter((w) => !form.store_code || whsOf(form.store_code).includes(w.code)).map(fmtWh);
+  const storeOptions = lookups.stores
+    .filter((c) => !form.warehouse_code || storesOf(form.warehouse_code).includes(c.code))
+    .map((c) => ({ value: c.code, label: c.label }));
   const [fErr, setFErr] = useState({});
   const [upload, setUpload] = useState(null);   // { file_name, total_rows, valid, errors }
   const [checking, setChecking] = useState(false);
@@ -245,6 +255,17 @@ function EntryPage({ lookups, lines, setLines, readOnly }) {
   const [showErrors, setShowErrors] = useState(true);
   const fileRef = useRef(null);
   const set = (k, v) => { setForm((f) => ({ ...f, [k]: v })); setFErr((e) => ({ ...e, [k]: null })); };
+  // Picking one side keeps the other only if the pair is mapped; a single match is filled in.
+  const pickWarehouse = (v) => setForm((f) => {
+    const ok = storesOf(v);
+    const store = f.store_code && ok.includes(f.store_code) ? f.store_code : (ok.length === 1 ? ok[0] : null);
+    return { ...f, warehouse_code: v, store_code: store };
+  });
+  const pickStore = (v) => setForm((f) => {
+    const ok = whsOf(v);
+    const wh = f.warehouse_code && ok.includes(f.warehouse_code) ? f.warehouse_code : (ok.length === 1 ? ok[0] : null);
+    return { ...f, store_code: v, warehouse_code: wh };
+  });
 
   const addLine = () => {
     const e = {};
@@ -252,6 +273,11 @@ function EntryPage({ lookups, lines, setLines, readOnly }) {
     else if (form.inv_date < today) e.inv_date = 'Past dates are not allowed';
     if (!form.store_code) e.store_code = 'Pick a store';
     if (!form.warehouse_code) e.warehouse_code = 'Pick a warehouse';
+    else if (form.store_code && !pairs.some((p) => p.warehouse_code === form.warehouse_code && p.store_code === form.store_code)) {
+      e.warehouse_code = storesOf(form.warehouse_code).length
+        ? 'This warehouse does not serve the selected store'
+        : 'No Blinkit stores are mapped to this warehouse — ask IT Admin';
+    }
     if (!form.sku) e.sku = 'Pick a SKU';
     if (!/^\d+$/.test(String(form.quantity)) || Number(form.quantity) < 1) e.quantity = 'Whole cases, 1 or more';
     if (form.mfg_date && form.inv_date && form.mfg_date > form.inv_date) e.mfg_date = 'Must not be after the date';
@@ -396,11 +422,11 @@ function EntryPage({ lookups, lines, setLines, readOnly }) {
             {fErr.inv_date ? <Text style={{ color: C.red, fontSize: 12 }}>{fErr.inv_date}</Text> : null}
           </Field>
           <Field title="Blinkit store *" z={40}>
-            <SearchSelect name="Blinkit store" options={storeOptions} value={form.store_code} onChange={(v) => set('store_code', v)} placeholder="Select store" error={fErr.store_code} />
+            <SearchSelect name="Blinkit store" options={storeOptions} value={form.store_code} onChange={(v) => { pickStore(v); setFErr((e) => ({ ...e, store_code: null, warehouse_code: null })); }} placeholder="Select store" error={fErr.store_code} />
             {fErr.store_code ? <Text style={{ color: C.red, fontSize: 12 }}>{fErr.store_code}</Text> : null}
           </Field>
           <Field title="BIPL warehouse *" z={39}>
-            <SearchSelect name="BIPL warehouse" options={whOptions} value={form.warehouse_code} onChange={(v) => set('warehouse_code', v)} placeholder="Select warehouse" error={fErr.warehouse_code} />
+            <SearchSelect name="BIPL warehouse" options={whOptions} value={form.warehouse_code} onChange={(v) => { pickWarehouse(v); setFErr((e) => ({ ...e, store_code: null, warehouse_code: null })); }} placeholder="Select warehouse" error={fErr.warehouse_code} />
             {fErr.warehouse_code ? <Text style={{ color: C.red, fontSize: 12 }}>{fErr.warehouse_code}</Text> : null}
           </Field>
         </View>
@@ -748,7 +774,16 @@ export default function InventoryPortal() {
             {lookups.kind === 'operator' && (lookups.warehouses.length === 0 || lookups.stores.length === 0) && (
               <View style={[card, { backgroundColor: '#FFF8E6', borderColor: '#F3D58A', marginBottom: 14 }]}>
                 <Text style={{ color: '#7A5A00', fontSize: 13.5 }}>
-                  Your account has no {lookups.warehouses.length === 0 ? 'warehouses' : 'Blinkit stores'} mapped yet. Please ask IT Admin to update your access.
+                  {lookups.warehouses.length === 0
+                    ? 'Your account has no warehouses mapped yet. Please ask IT Admin to update your access.'
+                    : 'No Blinkit stores are mapped to your warehouses yet. Please ask IT Admin to map them.'}
+                </Text>
+              </View>
+            )}
+            {lookups.kind === 'operator' && lookups.stores.length > 0 && (lookups.warehouses_without_stores || []).length > 0 && (
+              <View style={[card, { backgroundColor: '#FFF8E6', borderColor: '#F3D58A', marginBottom: 14 }]}>
+                <Text style={{ color: '#7A5A00', fontSize: 13.5 }}>
+                  No Blinkit stores are mapped yet to: {lookups.warehouses_without_stores.join(', ')}. Stock can't be entered for these until IT Admin maps them.
                 </Text>
               </View>
             )}

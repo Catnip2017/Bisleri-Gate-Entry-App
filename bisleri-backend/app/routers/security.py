@@ -37,6 +37,7 @@ ACTION_LABELS = {
     "password_reset": "Password reset",
     "details_changed": "Details changed",
     "inventory_access_changed": "Inventory access changed",
+    "inventory_mapping_changed": "Warehouse/store mapping changed",
     "login_failed": "Failed login",
     "settings_changed": "Security settings changed",
     "alert_dismissed": "Alert dismissed",
@@ -206,7 +207,7 @@ def _audit_query(db, username, action, date_from, date_to, q):
 
 def _describe(a: AuditLog) -> str:
     d = a.details or {}
-    if a.action in ("access_changed", "details_changed", "inventory_access_changed", "settings_changed"):
+    if a.action in ("access_changed", "details_changed", "inventory_access_changed", "inventory_mapping_changed", "settings_changed"):
         parts = []
         for k, ch in (d.get("changes") or {}).items():
             fr, to = ch.get("from"), ch.get("to")
@@ -303,17 +304,21 @@ class UsersExportIn(BaseModel):
 
 
 def _inventory_maps(db: Session):
-    """Inventory portal mapping per user, if those tables exist."""
+    """Inventory portal mapping per user, if those tables exist.
+    Returns (operator warehouses, operator stores derived from the warehouse/store
+    mapping, viewer store)."""
     try:
-        from app.models.inventory import InventoryUserWarehouse, InventoryOperatorStore, InventoryViewerStore
+        from app.models.inventory import InventoryOperatorWarehouse, InventoryViewerStore, WarehouseStoreMapping
         wh, vw, st = {}, {}, {}
-        for u, w in db.query(InventoryUserWarehouse.username, InventoryUserWarehouse.warehouse_code).all():
+        by_wh = {}
+        for w, s in db.query(WarehouseStoreMapping.warehouse_code, WarehouseStoreMapping.store_code).all():
+            by_wh.setdefault(w, set()).add(s)
+        for u, w in db.query(InventoryOperatorWarehouse.username, InventoryOperatorWarehouse.warehouse_code).all():
             wh.setdefault(u, []).append(w)
-        for o, v in db.query(InventoryOperatorStore.operator_username, InventoryOperatorStore.store_code).all():
-            vw.setdefault(o, []).append(v)
+            vw.setdefault(u, set()).update(by_wh.get(w, set()))
         for u, s in db.query(InventoryViewerStore.username, InventoryViewerStore.store_code).all():
             st[u] = s
-        return wh, vw, st
+        return wh, {u: sorted(v) for u, v in vw.items()}, st
     except Exception:  # noqa: BLE001 — tables not created yet
         db.rollback()
         return {}, {}, {}
@@ -347,7 +352,7 @@ def export_users_access(payload: UsersExportIn, db: Session = Depends(get_db),
 
     wb = Workbook(); ws = wb.active; ws.title = "Users and access"
     heads = ["Username", "First name", "Last name", "Role(s)", "Status", "Warehouse", "Site", "Department",
-             "Gate Pass locations", "Co Packer location", "Inventory warehouses", "Inventory stores (operator)",
+             "Gate Pass locations", "Co Packer location", "Inventory warehouses", "Inventory stores (operator, from mapping)",
              "Inventory store (viewer)", "Email", "Mobile", "Last login", "Last seen", "Created", "Password"]
     ws.append(heads)
     for c in ws[1]:

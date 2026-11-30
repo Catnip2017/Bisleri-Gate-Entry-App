@@ -1,12 +1,14 @@
 # app/routers/inventory.py - Blinkit Inventory Portal API (26 Nov 2026).
 #
-# Roles: Bisleri Inventory Operator (enters stock for mapped warehouses +
-# the stores of mapped Blinkit users), Blinkit Inventory Viewer (read-only,
-# own Blinkit store, mapped warehouses), IT Admin (read-only, everything).
+# Roles: Bisleri Inventory Operator (enters stock for his warehouses and the
+# Blinkit stores mapped to them), Blinkit Inventory Viewer (read-only, own
+# Blinkit store, from every warehouse mapped to it), IT Admin (read-only,
+# everything; maintains the warehouse/store mapping).
 #
 # Masters: item_master (SKU code = item_number, SKU name = product_name),
-# blinkit_stores (store_code / store_name), location_master (warehouses —
-# the warehouse name is copied onto each line when it is saved).
+# blinkit_store_master (store_code / store_name), location_master (warehouses —
+# the warehouse name is copied onto each line when it is saved),
+# warehouse_store_mapping (which warehouse serves which store — 30 Nov 2026).
 #
 # Rules agreed with the business:
 #   - lines are never edited or deleted; duplicates are separate lines
@@ -21,7 +23,7 @@ from datetime import date, datetime, timedelta
 from typing import List, Optional
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import func, or_
@@ -31,8 +33,9 @@ from sqlalchemy.orm import Session
 from app.auth import get_current_user
 from app.database import get_db
 from app.models import UsersMaster, LocationMaster, ItemMaster
-from app.models.inventory import BlinkitStore, InventoryBatch, InventoryEntry
+from app.models.inventory import BlinkitStoreMaster, InventorySubmission, InventoryEntry, WarehouseStoreMapping
 from app.services.inventory_access import user_scope
+from app.services.security import audit, diff, client_ip
 from app.utils.errors import internal_error
 
 router = APIRouter(prefix="/inventory", tags=["Inventory Portal"])
@@ -56,15 +59,15 @@ def _wh_names(db: Session, codes=None) -> dict:
 
 
 def _store_names(db: Session, codes=None) -> dict:
-    q = db.query(BlinkitStore.store_code, BlinkitStore.store_name)
+    q = db.query(BlinkitStoreMaster.store_code, BlinkitStoreMaster.store_name)
     if codes is not None:
-        q = q.filter(BlinkitStore.store_code.in_(list(codes) or [""]))
+        q = q.filter(BlinkitStoreMaster.store_code.in_(list(codes) or [""]))
     return {c: n for (c, n) in q.all()}
 
 
 def _store_options(db: Session, scope: dict) -> list:
-    """Blinkit store dropdown (from blinkit_stores), limited to the user's scope.
-    IT Admin sees every store, operators the stores of their Blinkit users."""
+    """Blinkit store dropdown (from blinkit_store_master), limited to the user's scope.
+    IT Admin sees every store, operators the stores mapped to their warehouses."""
     names = _store_names(db, scope["stores"])
     return [{"code": c, "name": names[c] or "", "label": f"{c} — {names[c]}" if names[c] else c}
             for c in sorted(names)]
@@ -83,11 +86,16 @@ def lookups(db: Session = Depends(get_db), current_user: UsersMaster = Depends(g
                             "(run 'alembic upgrade head' on the backend, then load the item and store masters).")
     scope = user_scope(db, current_user)
     names = _wh_names(db, scope["warehouses"])
+    with_stores = {w for (w, _) in scope["pairs"]}
     return {
         "kind": scope["kind"],
         "today": _today().isoformat(),
         "warehouses": [{"code": c, "name": names.get(c) or ""} for c in sorted(names)],
         "stores": _store_options(db, scope),
+        # which warehouse serves which store — the entry form shows only these pairs
+        "pairs": [{"warehouse_code": w, "store_code": s} for (w, s) in sorted(scope["pairs"])],
+        "warehouses_without_stores": sorted(c for c in names if c not in with_stores)
+        if scope["kind"] in ("operator", "admin") else [],
         "max_search_days": MAX_SEARCH_DAYS,
     }
 
@@ -99,8 +107,8 @@ def list_stores(db: Session = Depends(get_db), current_user: UsersMaster = Depen
     if "itadmin" not in normalize_roles(current_user.role):
         raise HTTPException(status_code=403, detail="Only IT Admins can list Blinkit stores")
     try:
-        rows = db.query(BlinkitStore.store_code, BlinkitStore.store_name) \
-            .filter(BlinkitStore.is_active.is_(True)).order_by(BlinkitStore.store_code).all()
+        rows = db.query(BlinkitStoreMaster.store_code, BlinkitStoreMaster.store_name) \
+            .filter(BlinkitStoreMaster.is_active.is_(True)).order_by(BlinkitStoreMaster.store_code).all()
     except ProgrammingError:
         db.rollback()
         raise HTTPException(status_code=503, detail="The Inventory Portal is not set up on this database yet.")
@@ -209,7 +217,7 @@ class _Checker:
         if not store:
             raise ValueError("Store code is missing")
         if self.scope["stores"] is not None and store not in self.scope["stores"]:
-            raise ValueError(f"Store '{store}' is not mapped to you")
+            raise ValueError(f"Store '{store}' is not mapped to any of your warehouses")
         if store not in self.store_names:
             raise ValueError(f"Store '{store}' is not in the Blinkit store master")
         wh = (str(raw.get("warehouse_code") or "")).strip().upper()
@@ -219,6 +227,11 @@ class _Checker:
             raise ValueError(f"Warehouse '{wh}' is not mapped to you")
         if wh not in self.wh_names:
             raise ValueError(f"Warehouse '{wh}' is not in the location master")
+        pairs = self.scope["pairs"]
+        if not any(w == wh for (w, _) in pairs):
+            raise ValueError(f"No Blinkit stores are mapped to warehouse '{wh}' — ask IT Admin to map them")
+        if (wh, store) not in pairs:
+            raise ValueError(f"Warehouse '{wh}' does not serve store '{store}' (not in the warehouse/store mapping)")
         sku_code, sku_name = self.sku(raw.get("sku_code"), raw.get("sku_name"))
         q = raw.get("quantity")
         try:
@@ -278,20 +291,20 @@ def submit_batch(payload: BatchIn, db: Session = Depends(get_db),
     if not good:
         raise HTTPException(status_code=400, detail={"message": "No valid lines to save", "errors": errors})
     try:
-        batch = InventoryBatch(
+        submission = InventorySubmission(
             source="upload" if payload.source == "upload" else "manual",
             file_name=(payload.file_name or None) and payload.file_name[:255],
             line_count=len(good), created_by=current_user.username,
         )
-        db.add(batch)
+        db.add(submission)
         db.flush()
         for g in good:
             db.add(InventoryEntry(
-                batch_id=batch.id, inv_date=date.fromisoformat(g["inv_date"]),
+                submission_id=submission.id, inv_date=date.fromisoformat(g["inv_date"]),
                 store_code=g["store_code"], warehouse_code=g["warehouse_code"],
                 warehouse_name=g["warehouse_name"] or None,
                 sku_code=g["sku_code"], sku_name=g["sku_name"], quantity=g["quantity"],
-                batch_no=g["batch_no"],
+                product_batch_no=g["batch_no"],
                 mfg_date=date.fromisoformat(g["mfg_date"]) if g["mfg_date"] else None,
                 created_by=current_user.username,
             ))
@@ -299,7 +312,7 @@ def submit_batch(payload: BatchIn, db: Session = Depends(get_db),
     except Exception as e:
         db.rollback()
         raise internal_error("Could not save inventory", e)
-    return {"batch_id": batch.id, "saved": len(good), "errors": errors}
+    return {"batch_id": submission.id, "saved": len(good), "errors": errors}
 
 
 # ── Excel template + upload check ─────────────────────────────────────────────
@@ -347,7 +360,7 @@ def download_template(db: Session = Depends(get_db), current_user: UsersMaster =
         "One row per stock line. Required: Date, Blinkit Store Code, BIPL Warehouse Code, SKU Code (Item number, or exact SKU Name), Quantity.",
         "Date must be today or a future date (DD/MM/YYYY). Past dates are rejected.",
         "Quantity is in whole cases (1 or more). Batch and Manufacturing Date are optional.",
-        "Only your mapped Blinkit stores and warehouses are accepted (see the Lists sheet). The warehouse name is filled in automatically.",
+        "Only your warehouses, and the Blinkit stores mapped to them, are accepted (see the Lists sheet). The warehouse name is filled in automatically.",
         f"Maximum {MAX_UPLOAD_ROWS} rows per file. Correct rows are accepted; rows with errors are listed back to you.",
     ]:
         notes.append([line])
@@ -430,7 +443,8 @@ async def upload_check(file: UploadFile = File(...), db: Session = Depends(get_d
 
 # ── View / History / Export ───────────────────────────────────────────────────
 def _apply_scope(q, scope):
-    if scope["warehouses"] is not None:
+    # a viewer sees his store's stock from every warehouse, not only those mapped today
+    if scope["warehouses"] is not None and not scope.get("all_warehouses"):
         q = q.filter(InventoryEntry.warehouse_code.in_(list(scope["warehouses"]) or [""]))
     if scope["stores"] is not None:
         q = q.filter(InventoryEntry.store_code.in_(list(scope["stores"]) or [""]))
@@ -474,7 +488,7 @@ def _row(e: InventoryEntry, wh_names: dict, store_names: dict, viewer: bool) -> 
         base.update({
             "warehouse_code": e.warehouse_code,
             "sku_code": e.sku_code,
-            "batch_no": e.batch_no,
+            "batch_no": e.product_batch_no,
             "mfg_date": e.mfg_date.isoformat() if e.mfg_date else None,
             "created_by": e.created_by,
         })
@@ -551,7 +565,7 @@ def export_entries(
                 ws.append([d, e.store_code, sn, whn, e.sku_name, e.quantity, upd])
             else:
                 ws.append([d, e.store_code, sn, e.warehouse_code, whn, e.sku_code,
-                           e.sku_name, e.quantity, e.batch_no,
+                           e.sku_name, e.quantity, e.product_batch_no,
                            e.mfg_date.strftime("%d/%m/%Y") if e.mfg_date else None, e.created_by, upd])
         ws.freeze_panes = "A2"
         ws.auto_filter.ref = ws.dimensions
@@ -565,3 +579,74 @@ def export_entries(
         buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{fname}"'},
     )
+
+
+# ── Warehouse / store mapping (IT Admin) — 30 Nov 2026 ───────────────────────
+# Which BIPL warehouse serves which Blinkit store. Loaded from the client's
+# Excel (scripts/load_inventory_masters.py --mapping) and maintained here.
+def _require_admin(user: UsersMaster):
+    from app.utils.roles import normalize_roles
+    if "itadmin" not in normalize_roles(user.role):
+        raise HTTPException(status_code=403, detail="Only IT Admins can view or change the warehouse/store mapping")
+
+
+def _mapping_by_warehouse(db: Session) -> dict:
+    out: dict = {}
+    for w, s in db.query(WarehouseStoreMapping.warehouse_code, WarehouseStoreMapping.store_code).all():
+        out.setdefault(w, []).append(s)
+    return {w: sorted(v) for w, v in out.items()}
+
+
+@router.get("/mapping")
+def get_mapping(db: Session = Depends(get_db), current_user: UsersMaster = Depends(get_current_user)):
+    """Every warehouse with its mapped Blinkit stores, plus the store master (for the picker)."""
+    _require_admin(current_user)
+    try:
+        by_wh = _mapping_by_warehouse(db)
+        whs = db.query(LocationMaster.warehouse_code, LocationMaster.warehouse_name) \
+            .order_by(LocationMaster.warehouse_code).all()
+        stores = db.query(BlinkitStoreMaster.store_code, BlinkitStoreMaster.store_name) \
+            .filter(BlinkitStoreMaster.is_active.is_(True)).order_by(BlinkitStoreMaster.store_code).all()
+    except ProgrammingError:
+        db.rollback()
+        raise HTTPException(status_code=503, detail="The Inventory Portal is not set up on this database yet "
+                            "(run 'alembic upgrade head' on the backend).")
+    return {
+        "warehouses": [{"code": c, "name": n or "", "stores": by_wh.get(c, [])} for (c, n) in whs],
+        "stores": [{"code": c, "name": n or "", "label": f"{c} — {n}" if n else c} for (c, n) in stores],
+    }
+
+
+class MappingIn(BaseModel):
+    stores: List[str] = []
+
+
+@router.put("/mapping/{warehouse_code}")
+def put_mapping(warehouse_code: str, payload: MappingIn, request: Request,
+                db: Session = Depends(get_db), current_user: UsersMaster = Depends(get_current_user)):
+    """REPLACE the Blinkit stores one warehouse serves."""
+    _require_admin(current_user)
+    wh = (warehouse_code or "").strip()
+    if not db.query(LocationMaster.warehouse_code).filter(LocationMaster.warehouse_code == wh).first():
+        raise HTTPException(status_code=404, detail=f"Unknown warehouse: {wh}")
+    wanted = sorted({(c or "").strip().upper() for c in payload.stores if (c or "").strip()})
+    known = {c for (c,) in db.query(BlinkitStoreMaster.store_code).filter(BlinkitStoreMaster.store_code.in_(wanted or [""])).all()}
+    bad = [c for c in wanted if c not in known]
+    if bad:
+        raise HTTPException(status_code=400, detail=f"Unknown Blinkit store: {', '.join(bad)}")
+    before = sorted(s for (s,) in db.query(WarehouseStoreMapping.store_code)
+                    .filter(WarehouseStoreMapping.warehouse_code == wh).all())
+    try:
+        db.query(WarehouseStoreMapping).filter(WarehouseStoreMapping.warehouse_code == wh).delete()
+        for c in wanted:
+            db.add(WarehouseStoreMapping(warehouse_code=wh, store_code=c, created_by=current_user.username))
+        db.flush()
+        changes = diff({"stores": before}, {"stores": wanted})
+        if changes:
+            audit(db, current_user.username, "inventory_mapping_changed", wh, {"changes": changes},
+                  None, client_ip(request))
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        raise internal_error("Could not save the mapping", e)
+    return {"code": wh, "stores": wanted}

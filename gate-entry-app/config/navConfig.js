@@ -48,7 +48,7 @@ export const NAV_LINKS = [
   },
   {
     key: 'rpa',
-    label: 'RPA Processes',
+    label: 'Automation',
     icon: 'smart-toy',
     route: '/rpa',
     roles: ['itadmin'],

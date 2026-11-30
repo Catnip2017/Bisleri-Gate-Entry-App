@@ -16,7 +16,7 @@ export const ROLE_INFO = {
   'Gate Pass Creator':    'Raises gate passes for their department',
   'Security Admin':       'View-only Gate Entry, Insights (with report download) and Gate Pass list',
   'Co Packer':            'Production line capture (exclusive role)',
-  'Bisleri Inventory Operator': 'Enters Blinkit stock for mapped warehouses (exclusive role)',
+  'Bisleri Inventory Operator': 'Enters Blinkit stock for their warehouses and the stores mapped to them (exclusive role)',
   'Blinkit Inventory Viewer':   'Blinkit login: views own store stock, read-only (exclusive role)',
 };
 
@@ -66,11 +66,11 @@ export function accessPreview(roles, { warehouse, locations = [], department, co
   if (has('Co Packer')) yes.push(`Co Packer sessions — ${copacker || 'their location'}`);
   const invWh = inventory?.warehouses?.length ? inventory.warehouses.join(', ') : 'selected warehouses';
   if (has('Bisleri Inventory Operator')) {
-    yes.push(`Blinkit Inventory Portal: Dashboard, Entry (manual + Excel upload) — ${invWh}`);
-    yes.push(`Inventory View / History + Excel export — ${inventory?.stores?.length ? inventory.stores.join(', ') : 'selected stores'}`);
+    yes.push(`Blinkit Inventory Portal: Dashboard, Entry (manual + Excel upload) — ${invWh}, for the Blinkit stores mapped to them`);
+    yes.push('Inventory View / History + Excel export — the same warehouses and mapped stores');
   }
   if (has('Blinkit Inventory Viewer')) {
-    yes.push(`Blinkit Inventory Portal: View / History + Excel export (read-only) — store ${inventory?.store_code || '(not chosen)'}, ${invWh}`);
+    yes.push(`Blinkit Inventory Portal: View / History + Excel export (read-only) — store ${inventory?.store_code || '(not chosen)'}, from every warehouse mapped to it`);
   }
   const no = has('IT Admin') ? [] : ['Admin Hub, User Management'];
   return { yes, no };

@@ -1009,6 +1009,9 @@ export const inventoryAPI = {
   setAccess: async (username, body, reason) => (await api.put(`/inventory-access/${encodeURIComponent(username)}`, body, reasonHeaders(reason))).data,
   // IT Admin: Blinkit store master (store picker in User Management)
   getStores: async () => (await api.get('/inventory/stores')).data,
+  // IT Admin: which warehouse serves which Blinkit store (30 Nov 2026)
+  getMapping: async () => (await api.get('/inventory/mapping')).data,
+  setMapping: async (warehouseCode, stores) => (await api.put(`/inventory/mapping/${encodeURIComponent(warehouseCode)}`, { stores })).data,
 };
 
 // Security (26 Nov 2026, IT Admin): settings, dormant-account alerts,

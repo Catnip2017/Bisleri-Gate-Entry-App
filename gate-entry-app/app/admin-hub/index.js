@@ -94,7 +94,7 @@ const getTiles = (roles = [], copackerEnabled = true) => {
     },
     {
       key: 'rpa',
-      label: 'RPA Processes',
+      label: 'Automation',
       sublabel: 'Automation by domain',
       icon: 'precision-manufacturing',
       accentColor: '#6b46c1',

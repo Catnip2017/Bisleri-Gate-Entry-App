@@ -1,9 +1,9 @@
 -- ============================================================
 --  BISLERI GATE ENTRY APP -- main database schema
 --  Database name: bisleri_ecosystem  (the app's primary DB, DB_NAME in .env)
---  PostgreSQL >= 14        Alembic revision: c4e8a1f7d2b9 (head)
+--  PostgreSQL >= 14        Alembic revision: d5f9b3c8a2e6 (head)
 --
---  Generated 2026-11-05 from the consolidate-branch SQLAlchemy models
+--  Generated 2026-11-05 (Blinkit Inventory section updated 30 Nov 2026 to Alembic d5f9b3c8a2e6) from the consolidate-branch SQLAlchemy models
 --  (app/models/*) plus the 42 performance indexes that exist on the live database
 --  (idx_* -- these are not defined in the models). Column-for-column
 --  identical to the live bisleri_ecosystem database except one drift:
@@ -11,7 +11,7 @@
 --  Server-side column defaults (see the 'Column defaults' block near the end)
 --  mirror the live database / model defaults.
 --
---  Tables (38): alembic_version, audit_log, blinkit_stores, copacker_assets, copacker_capture_edit_log, copacker_captures, copacker_entries, copacker_locations, copacker_quantity_edit_log, copacker_sessions, document_data, gate_pass_assets, gate_pass_cancel_reasons, gate_pass_customers, gate_pass_departments, gate_pass_events, gate_pass_headers, gate_pass_items, gate_pass_lines, gate_pass_locations, gate_pass_sequences, gate_pass_vendors, insights_data, inventory_batches, inventory_entries, inventory_operator_stores, inventory_user_warehouses, inventory_viewer_store, item_master, location_master, mfabric_deliverychallan_data, mfabric_invoice_data, mfabric_transferorder_rgp_data, raw_materials_data, security_alerts, security_settings, user_gate_pass_locations, users_master
+--  Tables (38): alembic_version, audit_log, blinkit_store_master, copacker_assets, copacker_capture_edit_log, copacker_captures, copacker_entries, copacker_locations, copacker_quantity_edit_log, copacker_sessions, document_data, gate_pass_assets, gate_pass_cancel_reasons, gate_pass_customers, gate_pass_departments, gate_pass_events, gate_pass_headers, gate_pass_items, gate_pass_lines, gate_pass_locations, gate_pass_sequences, gate_pass_vendors, insights_data, inventory_entries, inventory_operator_warehouses, inventory_submissions, inventory_viewer_stores, item_master, location_master, mfabric_deliverychallan_data, mfabric_invoice_data, mfabric_transferorder_rgp_data, raw_materials_data, security_alerts, security_settings, user_gate_pass_locations, users_master, warehouse_store_mapping
 --
 --  Plain DDL only -- no psql meta-commands -- so it also runs through
 --  psycopg2. It stamps alembic_version so `alembic upgrade head` is a
@@ -1953,7 +1953,7 @@ ALTER TABLE public.users_master ADD COLUMN password_policy_ok boolean;
 ALTER TABLE public.users_master ADD COLUMN password_changed_at timestamp without time zone;
 
 --
--- Blinkit Inventory Portal (Alembic c4e8a1f7d2b9, 26 Nov 2026 — store master version)
+-- Blinkit Inventory Portal (Alembic c4e8a1f7d2b9 + d5f9b3c8a2e6, 30 Nov 2026 -- clear names + warehouse/store mapping)
 --
 
 ALTER TABLE public.item_master ADD COLUMN search_name character varying(255);
@@ -1963,16 +1963,27 @@ ALTER TABLE public.item_master ADD COLUMN product_lifecycle_state character vary
 ALTER TABLE public.item_master ADD COLUMN packing_group character varying(100);
 ALTER TABLE public.item_master ADD COLUMN item_group character varying(20);
 
-CREATE TABLE public.blinkit_stores (
+CREATE TABLE public.blinkit_store_master (
     id serial PRIMARY KEY,
     store_code character varying(50) NOT NULL,
     store_name character varying(255),
     is_active boolean DEFAULT true NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT uq_blinkit_stores_store_code UNIQUE (store_code)
+    CONSTRAINT uq_blinkit_store_master_store_code UNIQUE (store_code)
 );
 
-CREATE TABLE public.inventory_batches (
+-- Which BIPL warehouse serves which Blinkit store (many-to-many)
+CREATE TABLE public.warehouse_store_mapping (
+    warehouse_code character varying(50) NOT NULL REFERENCES public.location_master(warehouse_code),
+    store_code character varying(50) NOT NULL REFERENCES public.blinkit_store_master(store_code),
+    created_by character varying(50),
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    PRIMARY KEY (warehouse_code, store_code)
+);
+CREATE INDEX ix_warehouse_store_mapping_store_code ON public.warehouse_store_mapping (store_code);
+
+-- One row per "Submit All" (manual list or Excel upload)
+CREATE TABLE public.inventory_submissions (
     id bigserial PRIMARY KEY,
     source character varying(10) NOT NULL,
     file_name character varying(255),
@@ -1983,43 +1994,39 @@ CREATE TABLE public.inventory_batches (
 
 CREATE TABLE public.inventory_entries (
     id bigserial PRIMARY KEY,
-    batch_id bigint NOT NULL REFERENCES public.inventory_batches(id),
+    submission_id bigint NOT NULL REFERENCES public.inventory_submissions(id),
     inv_date date NOT NULL,
-    store_code character varying(50) NOT NULL REFERENCES public.blinkit_stores(store_code),
+    store_code character varying(50) NOT NULL REFERENCES public.blinkit_store_master(store_code),
     warehouse_code character varying(50) NOT NULL REFERENCES public.location_master(warehouse_code),
     warehouse_name character varying(255),
     sku_code character varying(255) NOT NULL REFERENCES public.item_master(item_number),
     sku_name character varying(255),
     quantity integer NOT NULL,
-    batch_no character varying(100),
+    product_batch_no character varying(100),
     mfg_date date,
     created_by character varying(50) NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT ck_inventory_entries_quantity_positive CHECK (quantity > 0)
 );
-CREATE INDEX ix_inventory_entries_batch_id ON public.inventory_entries (batch_id);
+CREATE INDEX ix_inventory_entries_submission_id ON public.inventory_entries (submission_id);
 CREATE INDEX ix_inventory_entries_date_wh ON public.inventory_entries (inv_date, warehouse_code);
 CREATE INDEX ix_inventory_entries_store_date ON public.inventory_entries (store_code, inv_date);
 
-CREATE TABLE public.inventory_user_warehouses (
+-- Warehouses a Bisleri Inventory Operator works for
+CREATE TABLE public.inventory_operator_warehouses (
     username character varying(50) NOT NULL REFERENCES public.users_master(username) ON DELETE CASCADE,
     warehouse_code character varying(50) NOT NULL REFERENCES public.location_master(warehouse_code),
     PRIMARY KEY (username, warehouse_code)
 );
 
-CREATE TABLE public.inventory_operator_stores (
-    operator_username character varying(50) NOT NULL REFERENCES public.users_master(username) ON DELETE CASCADE,
-    store_code character varying(50) NOT NULL REFERENCES public.blinkit_stores(store_code),
-    PRIMARY KEY (operator_username, store_code)
-);
-
-CREATE TABLE public.inventory_viewer_store (
+-- The ONE Blinkit store of a Blinkit Inventory Viewer
+CREATE TABLE public.inventory_viewer_stores (
     username character varying(50) PRIMARY KEY REFERENCES public.users_master(username) ON DELETE CASCADE,
-    store_code character varying(50) NOT NULL REFERENCES public.blinkit_stores(store_code)
+    store_code character varying(50) NOT NULL REFERENCES public.blinkit_store_master(store_code)
 );
-CREATE INDEX ix_inventory_viewer_store_store_code ON public.inventory_viewer_store (store_code);
+CREATE INDEX ix_inventory_viewer_stores_store_code ON public.inventory_viewer_stores (store_code);
 
 --
 -- Alembic version stamp (head)
 --
-INSERT INTO public.alembic_version (version_num) VALUES ('c4e8a1f7d2b9');
+INSERT INTO public.alembic_version (version_num) VALUES ('d5f9b3c8a2e6');
