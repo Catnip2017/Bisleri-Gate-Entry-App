@@ -62,6 +62,26 @@ const PROCESSES = [
       data: 'One row per invoice (invoice number, customer, site, route, IRN). Filters for site and route pick up new values automatically.',
     },
   },
+  {
+    key: 'bsi',
+    name: 'Blinkit Sales Invoice',
+    icon: 'local-shipping',
+    accentColor: '#E65100',
+    iconBg: '#FFF1E6',
+    route: '/rpa/blinkit-sales-invoice',
+    live: true,
+    about: {
+      purpose:
+        'Sends Blinkit and Zomato Hyperpure sales invoices to the customer. The bot signs in to Dynamics 365 F&O, opens the Blinkit Sales Invoices view in the Invoice Journal, exports each tax invoice as a PDF named after its invoice number and emails it to the customer contact.',
+      trigger: 'Run on demand by the team.',
+      systems: 'Dynamics 365 F&O (Invoice Journal) → RPA bot → invoice PDF → email to the customer → PostgreSQL (RPA_Automation) tracking database.',
+      statuses: [
+        ['Completed', 'Invoice PDF exported and the invoice email sent to the customer.'],
+        ['Pending', 'Invoice picked up by the bot — dispatch not finished yet.'],
+      ],
+      data: 'One row per invoice. Credit notes (invoice numbers containing "CN") are not part of this process. "Email sent" is the time the invoice email was sent.',
+    },
+  },
 ];
 
 export default function FinanceProcessesScreen() {

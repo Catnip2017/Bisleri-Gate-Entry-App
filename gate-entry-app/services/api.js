@@ -1065,6 +1065,14 @@ export const rpaAPI = {
   downloadMsiReport: async (params = {}) => (await api.get('/rpa/msi/export', {
     params, responseType: 'blob', timeout: 180000,
   })).data,
+
+  // Blinkit Sales Invoice (30 Nov 2026) — blinkit_sales_invoice
+  getBsiFilters: async () => (await api.get('/rpa/bsi/filters')).data,
+  getBsiSummary: async (params = {}) => (await api.get('/rpa/bsi/summary', { params, timeout: 60000 })).data,
+  getBsiRecords: async (params = {}) => (await api.get('/rpa/bsi/records', { params, timeout: 60000 })).data,
+  downloadBsiReport: async (params = {}) => (await api.get('/rpa/bsi/export', {
+    params, responseType: 'blob', timeout: 180000,
+  })).data,
 };
 
 console.log('API Configuration:', {

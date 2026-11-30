@@ -554,3 +554,203 @@ def msi_export(
         buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{fname}"'},
     )
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Blinkit Sales Invoice (30 Nov 2026) — RPA_Automation.blinkit_sales_invoice
+# Only PENDING and COMPLETED rows are ever read: rows with any other status
+# (e.g. "Issue") are excluded from every query below — table, counts, filter
+# options, search and export — so they cannot be reached from the screen.
+# created_at (when the bot was run) and mail_id are never returned.
+# updated_at = when the invoice email was sent (COMPLETED rows only).
+# Recommended indexes (create manually on RPA_Automation):
+
+# ══════════════════════════════════════════════════════════════════════════════
+BSI_EXPORT_MAX = 100000
+BSI_BASE = " WHERE UPPER(TRIM(status)) IN ('PENDING','COMPLETED')"
+
+
+def _bsi_filters(status, date_from, date_to, customers, search):
+    clause = BSI_BASE
+    params = []
+    if status and status.lower() in ("pending", "completed"):
+        clause += " AND UPPER(TRIM(status)) = %s"
+        params.append(status.strip().upper())
+    d_from = _parse_date(date_from, "date_from")
+    d_to = _parse_date(date_to, "date_to")
+    if d_from:
+        clause += " AND invoice_date >= %s"
+        params.append(d_from)
+    if d_to:
+        clause += " AND invoice_date <= %s"
+        params.append(d_to)
+    cust_list = _csv(customers)
+    if cust_list:
+        clause += " AND customer_name = ANY(%s)"
+        params.append(cust_list)
+    if search and search.strip():
+        s = f"%{search.strip()}%"
+        clause += """
+            AND (
+                invoice_number ILIKE %s
+                OR invoice_account ILIKE %s
+                OR customer_name ILIKE %s
+                OR your_ref ILIKE %s
+                OR irn_number ILIKE %s
+            )
+        """
+        params.extend([s, s, s, s, s])
+    return clause, params
+
+
+BSI_COLUMNS = """
+    invoice_number, invoice_date, invoice_account, customer_name, your_ref,
+    irn_number, UPPER(TRIM(status)) AS status,
+    CASE WHEN UPPER(TRIM(status)) = 'COMPLETED' THEN updated_at END AS email_sent_at
+"""
+
+
+def _bsi_row(r):
+    return {
+        "invoice_number": r["invoice_number"],
+        "invoice_date": r["invoice_date"].isoformat() if r["invoice_date"] else None,
+        "invoice_account": r["invoice_account"],
+        "customer_name": r["customer_name"],
+        "your_ref": (r["your_ref"] or "").strip() or None,
+        "irn_number": r["irn_number"],
+        "status": r["status"],
+        "email_sent_at": r["email_sent_at"].strftime("%Y-%m-%d %H:%M") if r["email_sent_at"] else None,
+    }
+
+
+@router.get("/bsi/filters")
+def bsi_filter_options(current_user: UsersMaster = Depends(get_current_user)):
+    """Customer options and the date span of the visible (Pending/Completed) rows."""
+    _require_itadmin(current_user)
+    try:
+        customers = _fetch(f"""SELECT DISTINCT customer_name FROM blinkit_sales_invoice {BSI_BASE}
+                               AND customer_name IS NOT NULL AND customer_name <> ''
+                               ORDER BY customer_name""")
+        span = _fetch(f"SELECT MIN(invoice_date), MAX(invoice_date), COUNT(*) FROM blinkit_sales_invoice {BSI_BASE}")[0]
+        return {
+            "customers": [r[0] for r in customers],
+            "first_invoice_date": span[0].isoformat() if span[0] else None,
+            "latest_invoice_date": span[1].isoformat() if span[1] else None,
+            "total_visible": int(span[2] or 0),
+        }
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("bsi_filter_options query failed")
+        raise HTTPException(status_code=500, detail="Failed to load Blinkit Sales Invoice filters")
+
+
+@router.get("/bsi/summary")
+def bsi_summary(
+    date_from: str = Query(None), date_to: str = Query(None),
+    customers: str = Query(None, max_length=4000), search: str = Query(None, max_length=200),
+    current_user: UsersMaster = Depends(get_current_user),
+):
+    """Counts per status for ALL visible invoices matching the filters."""
+    _require_itadmin(current_user)
+    clause, params = _bsi_filters(None, date_from, date_to, customers, search)
+    try:
+        rows = _fetch(f"SELECT UPPER(TRIM(status)), COUNT(*) FROM blinkit_sales_invoice {clause} GROUP BY 1", params)
+        counts = {"total": 0, "completed": 0, "pending": 0}
+        for st, n in rows:
+            counts["total"] += int(n)
+            key = (st or "").lower()
+            if key in counts:
+                counts[key] = int(n)
+        return counts
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("bsi_summary query failed")
+        raise HTTPException(status_code=500, detail="Failed to load Blinkit Sales Invoice summary")
+
+
+@router.get("/bsi/records")
+def bsi_records(
+    status: str = Query("all"),
+    date_from: str = Query(None), date_to: str = Query(None),
+    customers: str = Query(None, max_length=4000), search: str = Query(None, max_length=200),
+    page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=200),
+    current_user: UsersMaster = Depends(get_current_user),
+):
+    """One page of invoices (server-side paging) + the total row count."""
+    _require_itadmin(current_user)
+    clause, params = _bsi_filters(status, date_from, date_to, customers, search)
+    try:
+        total = _fetch(f"SELECT COUNT(*) FROM blinkit_sales_invoice {clause}", params)[0][0]
+        rows = _fetch(
+            f"""SELECT {BSI_COLUMNS} FROM blinkit_sales_invoice {clause}
+                ORDER BY invoice_date DESC NULLS LAST, invoice_number DESC
+                LIMIT %s OFFSET %s""",
+            params + [page_size, (page - 1) * page_size], dict_rows=True,
+        )
+        return {"total": int(total), "page": page, "page_size": page_size,
+                "results": [_bsi_row(r) for r in rows]}
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("bsi_records query failed")
+        raise HTTPException(status_code=500, detail="Failed to load Blinkit Sales Invoice records")
+
+
+@router.get("/bsi/export")
+def bsi_export(
+    status: str = Query("all"),
+    date_from: str = Query(None), date_to: str = Query(None),
+    customers: str = Query(None, max_length=4000), search: str = Query(None, max_length=200),
+    current_user: UsersMaster = Depends(get_current_user),
+):
+    """Excel of ALL visible invoices matching the filters (same as the screen)."""
+    import io
+    from fastapi.responses import StreamingResponse
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+
+    _require_itadmin(current_user)
+    clause, params = _bsi_filters(status, date_from, date_to, customers, search)
+    try:
+        total = _fetch(f"SELECT COUNT(*) FROM blinkit_sales_invoice {clause}", params)[0][0]
+        if total > BSI_EXPORT_MAX:
+            raise HTTPException(status_code=400, detail=f"{total:,} invoices match — please narrow the filters "
+                                                        f"(max {BSI_EXPORT_MAX:,} per download).")
+        rows = _fetch(
+            f"""SELECT {BSI_COLUMNS} FROM blinkit_sales_invoice {clause}
+                ORDER BY invoice_date DESC NULLS LAST, invoice_number DESC""",
+            params, dict_rows=True,
+        )
+        heads = ["Invoice Number", "Invoice Date", "Invoice Account", "Customer Name", "Your Ref",
+                 "Status", "Email Sent At", "IRN Number"]
+        wb = Workbook(); ws = wb.active; ws.title = "Blinkit Sales Invoice"
+        ws.append(heads)
+        for c in ws[1]:
+            c.font = Font(bold=True, color="FFFFFF"); c.fill = PatternFill("solid", fgColor="0F6B46")
+        for r in rows:
+            ws.append([r["invoice_number"], r["invoice_date"], r["invoice_account"], r["customer_name"],
+                       (r["your_ref"] or "").strip() or None, r["status"], r["email_sent_at"], r["irn_number"]])
+        for row in ws.iter_rows(min_row=2, min_col=2, max_col=2):
+            for c in row:
+                c.number_format = "DD/MM/YYYY"
+        for row in ws.iter_rows(min_row=2, min_col=7, max_col=7):
+            for c in row:
+                c.number_format = "DD/MM/YYYY HH:MM"
+        widths = [20, 13, 16, 44, 30, 12, 18, 70]
+        for i, w in enumerate(widths, start=1):
+            ws.column_dimensions[chr(64 + i)].width = w
+        ws.freeze_panes = "A2"
+        ws.auto_filter.ref = ws.dimensions
+        buf = io.BytesIO(); wb.save(buf); buf.seek(0)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("bsi_export failed")
+        raise HTTPException(status_code=500, detail="Failed to build the Blinkit Sales Invoice report")
+    fname = f"Blinkit_Sales_Invoice_{date_from or 'all'}_to_{date_to or 'all'}.xlsx"
+    return StreamingResponse(
+        buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
