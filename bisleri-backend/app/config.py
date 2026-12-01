@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     # Co Packer Feature
     COPACKER_FEATURE_ENABLED: bool = Field(default=True, env="COPACKER_FEATURE_ENABLED")
     COPACKER_IMAGE_PATH: str = Field(default="/copacker_images", env="COPACKER_IMAGE_PATH")
+    # Largest Co-Packer photo accepted, in MB (VAPT fix, 1 Dec 2026). Also cap uploads in nginx
+    # (client_max_body_size) so a huge file is refused before it reaches the app.
+    COPACKER_MAX_IMAGE_MB: int = Field(default=10, env="COPACKER_MAX_IMAGE_MB")
 
     # IBM WatsonX OCR
     WATSONX_MODEL: str = Field(default="meta-llama/llama-4-maverick-17b-128e-instruct-fp8", env="WATSONX_MODEL")
@@ -118,6 +121,11 @@ class Settings(BaseSettings):
     # rule must set a new one before using the app. Old-format (Bisleri_01)
     # passwords always get the "Set a new password" page, whatever this says.
     ENFORCE_PASSWORD_POLICY: bool = Field(default=False, env="ENFORCE_PASSWORD_POLICY")
+    # Login lockout (VAPT fix, 1 Dec 2026): after LOGIN_LOCKOUT_ATTEMPTS wrong passwords for
+    # one username within LOGIN_LOCKOUT_MINUTES, that username is refused for the rest of the
+    # window. It unlocks by itself - the account is never disabled. 0 attempts = switched off.
+    LOGIN_LOCKOUT_ATTEMPTS: int = Field(default=5, env="LOGIN_LOCKOUT_ATTEMPTS")
+    LOGIN_LOCKOUT_MINUTES: int = Field(default=15, env="LOGIN_LOCKOUT_MINUTES")
 
     # Documents (27 Nov 2026): folders holding the PDFs listed in the app.
     # Process Solution Documents = IT Admin only; User Guides = every user.

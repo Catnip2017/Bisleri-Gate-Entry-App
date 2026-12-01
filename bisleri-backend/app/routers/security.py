@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from sqlalchemy import or_, text
 from sqlalchemy.orm import Session
 
+from app.utils.excel_safe import neutralize_formulas
 from app.auth import get_current_user
 from app.config import settings as app_settings
 from app.database import get_db
@@ -39,6 +40,7 @@ ACTION_LABELS = {
     "inventory_access_changed": "Inventory access changed",
     "inventory_mapping_changed": "Warehouse/store mapping changed",
     "login_failed": "Failed login",
+    "login_blocked": "Login blocked (too many failed attempts)",
     "settings_changed": "Security settings changed",
     "alert_dismissed": "Alert dismissed",
     "dormant_check": "Nightly alert check",
@@ -229,6 +231,8 @@ def _describe(a: AuditLog) -> str:
         return f"IT Admin {a.actor} previewing {a.target_user}'s pages (read-only)"
     if a.action == "login_failed":
         return d.get("why", "") + (f" ('{d['username_tried']}')" if d.get("username_tried") else "")
+    if a.action == "login_blocked":
+        return f"locked for {d.get('minutes_left', '?')} more min" + (f" ('{d['username_tried']}')" if d.get("username_tried") else "")
     if a.action == "dormant_check":
         return f"{d.get('new', 0)} new, {d.get('open', 0)} open, {d.get('resolved', 0)} resolved" + \
             (", emailed" if d.get("emailed") else "")
@@ -293,7 +297,7 @@ def export_audit(
     for col, w in zip("ABCDEFG", [18, 16, 24, 18, 80, 30, 16]):
         ws.column_dimensions[col].width = w
     ws.freeze_panes = "A2"; ws.auto_filter.ref = ws.dimensions
-    buf = io.BytesIO(); wb.save(buf); buf.seek(0)
+    buf = io.BytesIO(); neutralize_formulas(wb); wb.save(buf); buf.seek(0)
     name = f"Audit_Trail{('_' + username) if username else ''}_{date.today().isoformat()}.xlsx"
     return StreamingResponse(buf, media_type=XLSX, headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
@@ -380,7 +384,7 @@ def export_users_access(payload: UsersExportIn, db: Session = Depends(get_db),
     info = wb.create_sheet("About")
     info.append([f"Downloaded by {current_user.username} on {datetime.now(IST).strftime('%d/%m/%Y %H:%M')} IST"])
     info.append([f"{len(users)} user(s)" + (" — filtered list" if payload.usernames is not None else " — all users")])
-    buf = io.BytesIO(); wb.save(buf); buf.seek(0)
+    buf = io.BytesIO(); neutralize_formulas(wb); wb.save(buf); buf.seek(0)
     tag = users[0].username if payload.usernames is not None and len(users) == 1 else "Users"
     name = f"{tag}_Access_{date.today().isoformat()}.xlsx"
     return StreamingResponse(buf, media_type=XLSX, headers={"Content-Disposition": f'attachment; filename="{name}"'})

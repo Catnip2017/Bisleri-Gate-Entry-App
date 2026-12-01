@@ -2,6 +2,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 from sqlalchemy import text, func
+from app.utils.excel_safe import neutralize_formulas
 from app.database import get_db
 from app.schemas.raw_materials_schemas import RawMaterialsCreate, RawMaterialsResponse, RawMaterialsEdit
 from app.schemas.filter_schemas import MovementFilters
@@ -49,6 +50,10 @@ def create_raw_materials_entry(
     db: Session = Depends(get_db),
     current_user: UsersMaster = Depends(get_current_user)
 ):
+    # Raw-material gate entries are made at the gate by Security Guards only; admin
+    # roles are view-only and third-party portal users have no access (VAPT fix, 1 Dec 2026).
+    if "securityguard" not in normalize_roles(current_user.role):
+        raise HTTPException(status_code=403, detail="Only Security Guards can create raw material entries")
     try:
         # Validate vehicle number format
         if not validate_vehicle_number(entry.vehicle_no):
@@ -254,7 +259,7 @@ def export_rm_entries_excel(
             ws.column_dimensions[get_column_letter(i)].width = w
 
         buf = io.BytesIO()
-        wb.save(buf)
+        neutralize_formulas(wb); wb.save(buf)
         buf.seek(0)
         filename = f"RM_Movements_{date.today().isoformat()}.xlsx"
         return StreamingResponse(

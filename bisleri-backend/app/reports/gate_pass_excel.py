@@ -17,6 +17,7 @@
 #  - All values are static (no formulas) — this is a point-in-time export
 #    of already-aggregated data from the DB; the aggregation happened in
 #    Python (gate_pass_reports.py), not in Excel.
+from app.utils.excel_safe import neutralize_formulas
 import io
 from datetime import datetime, timezone, timedelta
 from openpyxl import Workbook
@@ -235,7 +236,7 @@ def build_creator_workbook(fy_label: str, department: str | None, summary: dict,
 
     wb.active = 0
     buf = io.BytesIO()
-    wb.save(buf)
+    neutralize_formulas(wb); wb.save(buf)
     buf.seek(0)
     return buf
 
@@ -361,6 +362,6 @@ def build_dispatcher_workbook(fy_label: str, summary: dict, flat_rows: list,
 
     wb.active = 0
     buf = io.BytesIO()
-    wb.save(buf)
+    neutralize_formulas(wb); wb.save(buf)
     buf.seek(0)
     return buf

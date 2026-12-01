@@ -28,7 +28,7 @@ def created_at_to_ist_date(created_at: datetime) -> date:
 
 from fastapi import (
     APIRouter, Depends, File, Form, HTTPException,
-    Query, UploadFile, status
+    Query, Request, UploadFile, status
 )
 from fastapi.responses import FileResponse
 from sqlalchemy import text
@@ -59,10 +59,50 @@ from app.services.watsonx_ocr import (
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/copacker", tags=["Co Packer"])
+def _feature_gate(request: Request):
+    """VAPT fix (1 Dec 2026): when COPACKER_FEATURE_ENABLED=false the whole Co-Packer API
+    answers 404, as if it did not exist. Only /copacker/feature-status stays, so the
+    screen can still say the feature is switched off."""
+    if not settings.COPACKER_FEATURE_ENABLED and not request.url.path.rstrip("/").endswith("/feature-status"):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+router = APIRouter(prefix="/copacker", tags=["Co Packer"], dependencies=[Depends(_feature_gate)])
 
 ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/jpg", "image/png"}
 ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png"}
+GENERIC_TYPES = {"", "application/octet-stream"}      # some phones / browsers send no real type
+
+
+def _image_kind(data: bytes):
+    """The real file type from its first bytes (not from the name the client sends)."""
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    return None
+
+
+async def _read_image(image: UploadFile):
+    """Strict upload check (VAPT fix, 1 Dec 2026). Before, a file passed if EITHER its
+    declared type OR its extension looked like an image, its content was never checked
+    and there was no size limit. Now: the extension (if any) must be .jpg/.jpeg/.png,
+    the declared type must be an image type (or blank), the file must really start like
+    a JPEG or PNG, and it must not be larger than COPACKER_MAX_IMAGE_MB.
+    Returns (bytes, mime)."""
+    content_type = (image.content_type or "").lower().strip()
+    file_ext = os.path.splitext(image.filename or "")[1].lower()
+    if (file_ext and file_ext not in ALLOWED_EXTENSIONS) or \
+            (content_type not in ALLOWED_IMAGE_TYPES and content_type not in GENERIC_TYPES):
+        raise HTTPException(status_code=400, detail="Invalid image format. Only JPEG, JPG and PNG files are accepted.")
+    limit = max(1, int(settings.COPACKER_MAX_IMAGE_MB)) * 1024 * 1024
+    data = await image.read(limit + 1)
+    if len(data) > limit:
+        raise HTTPException(status_code=413, detail=f"Image is larger than {settings.COPACKER_MAX_IMAGE_MB} MB.")
+    kind = _image_kind(data)
+    if not kind:
+        raise HTTPException(status_code=400, detail="The file is not a JPEG or PNG image.")
+    return data, kind
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -71,7 +111,7 @@ def require_roles(current_user: UsersMaster, allowed: List[str]):
     if not any(r in allowed for r in roles):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Access denied. Required roles: {allowed}. Your roles: {current_user.role}"
+            detail="Access denied."      # no role names in the reply (VAPT: information disclosure)
         )
 
 
@@ -281,17 +321,8 @@ async def submit_entry(
     if not any(r in ["itadmin", "copacker"] for r in roles):
         raise HTTPException(status_code=403, detail="Access denied.")
 
-    # ── Validate image format ────────────────────────────────────────────────
-    content_type = (image.content_type or "").lower()
-    file_ext = os.path.splitext(image.filename or "")[1].lower()
-
-    if content_type not in ALLOWED_IMAGE_TYPES and file_ext not in ALLOWED_EXTENSIONS:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid image format. Only JPEG, JPG, and PNG files are accepted."
-        )
-
-    image_bytes = await image.read()
+    # ── Validate image (type, extension, real content, size) ─────────────────
+    image_bytes, image_mime = await _read_image(image)
 
     # ── Parse date / time ────────────────────────────────────────────────────
     try:
@@ -335,10 +366,7 @@ async def submit_entry(
     relative_path = "/".join([loc_safe, year, month, day, asset_safe, sku_safe, image_filename])
 
     # ── OCR — multi-field extraction ─────────────────────────────────────────
-    mime = "image/jpeg"
-    if file_ext == ".png" or content_type == "image/png":
-        mime = "image/png"
-    ocr_data = extract_machine_data_from_image(image_bytes, mime)
+    ocr_data = extract_machine_data_from_image(image_bytes, image_mime)
 
     # ── Save entry ────────────────────────────────────────────────────────────
     entry = CopackerEntry(
@@ -665,16 +693,8 @@ async def submit_capture(
 
     capture_type = _STEP_CAPTURE_TYPES[step_order]
 
-    # ── Validate image ──────────────────────────────────────────────────────
-    content_type = (image.content_type or "").lower()
-    file_ext = os.path.splitext(image.filename or "")[1].lower()
-    if content_type not in ALLOWED_IMAGE_TYPES and file_ext not in ALLOWED_EXTENSIONS:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid image format. Only JPEG, JPG, PNG accepted."
-        )
-
-    image_bytes = await image.read()
+    # ── Validate image (type, extension, real content, size) ─────────────────
+    image_bytes, image_mime = await _read_image(image)
 
     # ── Save image ──────────────────────────────────────────────────────────
     now_ist    = datetime.now(_IST)
@@ -704,8 +724,7 @@ async def submit_capture(
     )
 
     # ── OCR ────────────────────────────────────────────────────────────────
-    mime = "image/png" if (file_ext == ".png" or content_type == "image/png") else "image/jpeg"
-    ocr_data = extract_machine_data(image_bytes, mime, capture_type)
+    ocr_data = extract_machine_data(image_bytes, image_mime, capture_type)
     ocr_raw  = json.dumps(ocr_data)
 
     # Asset ID: user-provided form value takes priority over OCR

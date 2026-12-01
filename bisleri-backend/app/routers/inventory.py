@@ -36,6 +36,7 @@ from sqlalchemy import func, or_
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.orm import Session
 
+from app.utils.excel_safe import neutralize_formulas
 from app.auth import get_current_user
 from app.database import get_db
 from app.models import UsersMaster, LocationMaster, ItemMaster
@@ -387,7 +388,7 @@ def download_template(db: Session = Depends(get_db), current_user: UsersMaster =
     ]:
         notes.append([line])
     notes.column_dimensions["A"].width = 120
-    buf = io.BytesIO(); wb.save(buf); buf.seek(0)
+    buf = io.BytesIO(); neutralize_formulas(wb); wb.save(buf); buf.seek(0)
     return StreamingResponse(
         buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": 'attachment; filename="Inventory_Upload_Template.xlsx"'},
@@ -494,7 +495,7 @@ def download_guided_template(db: Session = Depends(get_db), current_user: UsersM
     ]:
         notes.append([line])
     notes.column_dimensions["A"].width = 130
-    buf = io.BytesIO(); wb.save(buf); buf.seek(0)
+    buf = io.BytesIO(); neutralize_formulas(wb, skip_sheets=("Inventory",)); wb.save(buf); buf.seek(0)
     return StreamingResponse(
         buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": 'attachment; filename="Inventory_Upload_Template_Dropdown.xlsx"'},
@@ -712,7 +713,7 @@ def export_entries(
         ws.auto_filter.ref = ws.dimensions
         for i in range(1, len(heads) + 1):
             ws.column_dimensions[chr(64 + i)].width = 20
-        buf = io.BytesIO(); wb.save(buf); buf.seek(0)
+        buf = io.BytesIO(); neutralize_formulas(wb); wb.save(buf); buf.seek(0)
     except Exception as e:
         raise internal_error("Export error", e)
     fname = f"Inventory_{date_from.isoformat()}_to_{date_to.isoformat()}.xlsx"

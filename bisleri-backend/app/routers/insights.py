@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from sqlalchemy import text
 from datetime import datetime, timedelta, date
+from app.utils.excel_safe import neutralize_formulas
 from app.database import get_db
 from app.models import InsightsData, DocumentData
 from app.schemas import InsightsFilter, OperationalDataEdit, EnhancedMovementResponse, EditStatistics, KMReadingContext, MovementFilters
@@ -193,7 +194,7 @@ def export_movements_excel(
             ws.column_dimensions[get_column_letter(i)].width = w
 
         buf = io.BytesIO()
-        wb.save(buf)
+        neutralize_formulas(wb); wb.save(buf)
         buf.seek(0)
         filename = f"Gate_Movements_{date.today().isoformat()}.xlsx"
         return StreamingResponse(

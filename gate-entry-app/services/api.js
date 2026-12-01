@@ -719,6 +719,10 @@ export const handleAPIError = (error) => {
       case 422:
         return "Invalid input format. Please check all fields and try again.";
 
+      // ── 429 Too Many Requests (login lockout in the app, or nginx rate limit) ─
+      case 429:
+        return (typeof detail === 'string' && detail) || "Too many attempts. Please wait a few minutes and try again.";
+
       // ── 500 Internal Server Error ─────────────────────────────────────────
       case 500:
         if (detail.toLowerCase().includes('database') ||

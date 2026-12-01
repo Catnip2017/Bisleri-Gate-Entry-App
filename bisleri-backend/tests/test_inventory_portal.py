@@ -411,3 +411,17 @@ def test_sku_summary_is_one_date(env):
     v = as_("bk1").get("/inventory/sku-summary", params={"date_from": today, "date_to": today}).json()
     assert v["total_cases"] == 14 and all("sku_code" not in x for x in v["rows"])
     assert c.get("/inventory/sku-summary", params={"date_from": "2020-01-01", "date_to": "2020-01-02"}).json()["rows"] == []
+
+
+def test_export_keeps_typed_formulas_as_text(env):
+    """VAPT fix (1 Dec 2026): a batch typed as a formula comes out of the export as plain text."""
+    as_, _ = env
+    from openpyxl import load_workbook
+    c = as_("op1")
+    _submit(c, line(batch_no='=HYPERLINK("https://evil.example","x")'))
+    d = inv._today().isoformat()
+    r = c.get("/inventory/export", params={"date_from": d, "date_to": d})
+    assert r.status_code == 200
+    ws = load_workbook(io.BytesIO(r.content))["Inventory"]
+    cell = [x for x in ws[2] if isinstance(x.value, str) and x.value.startswith("=HYPERLINK")][0]
+    assert cell.data_type == "s"

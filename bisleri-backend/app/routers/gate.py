@@ -34,6 +34,18 @@ def _require_gate_operator(current_user: UsersMaster = Depends(get_current_user)
     return current_user
 
 
+GATE_VIEW_ROLES = ("securityguard", "securityadmin", "itadmin")
+
+
+def _require_gate_viewer(current_user: UsersMaster = Depends(get_current_user)) -> UsersMaster:
+    """Gate look-ups (vehicle status / history / documents) show Bisleri's gate data:
+    drivers, KM readings, guards. Only the Gate Entry roles may read them (VAPT fix,
+    1 Dec 2026) - before, any signed-in user could, including third-party portal users."""
+    if not any(r in GATE_VIEW_ROLES for r in normalize_roles(current_user.role)):
+        raise HTTPException(status_code=403, detail="Gate data is available to Security Guards, Security Admins and IT Admins only")
+    return current_user
+
+
 def check_document_movement_allowed(db: Session, document_no: str, movement_type: str):
     """
     Document-level gate entry lock.
@@ -77,7 +89,7 @@ def check_document_movement_allowed(db: Session, document_no: str, movement_type
 def search_recent_documents(
     vehicle_no: str,
     db: Session = Depends(get_db),
-    current_user: UsersMaster = Depends(get_current_user)
+    current_user: UsersMaster = Depends(_require_gate_viewer)
 ):
     """Search documents within last 48 hours for a vehicle"""
     
@@ -174,7 +186,7 @@ ORDER BY document_date DESC;
 def get_vehicle_status(
     vehicle_no: str,
     db: Session = Depends(get_db),
-    current_user: UsersMaster = Depends(get_current_user)
+    current_user: UsersMaster = Depends(_require_gate_viewer)
 ):
     """Get current gate status of a vehicle"""
     
@@ -838,7 +850,7 @@ def get_unassigned_documents_for_vehicle(
     vehicle_no: str,
     hours_back: int = 48,  # Default 48 hour, can be made configurable
     db: Session = Depends(get_db),
-    current_user: UsersMaster = Depends(get_current_user)
+    current_user: UsersMaster = Depends(_require_gate_viewer)
 ):
 
     """Get unassigned documents for a vehicle within specified time window"""
@@ -1024,7 +1036,7 @@ def assign_document_to_manual_entry(
 def get_documents_by_vehicle(
     vehicle_no: str,
     db: Session = Depends(get_db),
-    current_user: UsersMaster = Depends(get_current_user)
+    current_user: UsersMaster = Depends(_require_gate_viewer)
 ):
     """Enhanced document search by vehicle number"""
     
@@ -1070,7 +1082,7 @@ def get_documents_by_vehicle(
 def get_vehicle_history(
     vehicle_no: str,
     db: Session = Depends(get_db),
-    current_user: UsersMaster = Depends(get_current_user)
+    current_user: UsersMaster = Depends(_require_gate_viewer)
 ):
     """Get complete movement history for a vehicle"""
     

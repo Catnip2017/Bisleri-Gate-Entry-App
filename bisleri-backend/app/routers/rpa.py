@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 import psycopg2
 import psycopg2.extras
 
+from app.utils.excel_safe import neutralize_formulas
 from app.auth import get_current_user
 from app.utils.roles import normalize_roles
 from app.models import UsersMaster
@@ -299,7 +300,7 @@ def vpa_export(
             ws.column_dimensions[chr(64 + i)].width = w
         ws.freeze_panes = "A2"
         ws.auto_filter.ref = ws.dimensions
-        buf = io.BytesIO(); wb.save(buf); buf.seek(0)
+        buf = io.BytesIO(); neutralize_formulas(wb); wb.save(buf); buf.seek(0)
     except HTTPException:
         raise
     except Exception:
@@ -543,7 +544,7 @@ def msi_export(
             ws.column_dimensions[chr(64 + i)].width = w
         ws.freeze_panes = "A2"
         ws.auto_filter.ref = ws.dimensions
-        buf = io.BytesIO(); wb.save(buf); buf.seek(0)
+        buf = io.BytesIO(); neutralize_formulas(wb); wb.save(buf); buf.seek(0)
     except HTTPException:
         raise
     except Exception:
@@ -743,7 +744,7 @@ def bsi_export(
             ws.column_dimensions[chr(64 + i)].width = w
         ws.freeze_panes = "A2"
         ws.auto_filter.ref = ws.dimensions
-        buf = io.BytesIO(); wb.save(buf); buf.seek(0)
+        buf = io.BytesIO(); neutralize_formulas(wb); wb.save(buf); buf.seek(0)
     except HTTPException:
         raise
     except Exception:

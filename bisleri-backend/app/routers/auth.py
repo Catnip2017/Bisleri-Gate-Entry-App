@@ -8,11 +8,53 @@ from app.services.security import audit, audit_now, client_ip, password_ready
 from app.config import settings
 from app.utils.account_rules import password_error
 from app.models import UsersMaster, LocationMaster
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+import math
 from pydantic import BaseModel
 from app.utils.account_rules import normalise_mobile
 
 router = APIRouter(tags=["Authentication"])
+
+
+def _utc(dt):
+    if dt is None:
+        return None
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
+def lockout_minutes_left(db: Session, uname: str, db_user) -> int:
+    """Brute-force protection (VAPT fix, 1 Dec 2026). Counts the failed logins for this
+    username in the audit log within LOGIN_LOCKOUT_MINUTES (only those after the last
+    successful login). With LOGIN_LOCKOUT_ATTEMPTS or more, the username is locked until
+    the oldest of those failures is LOGIN_LOCKOUT_MINUTES old. Unknown usernames are
+    counted the same way, so the lock message does not reveal which accounts exist.
+    No database change: it reads the existing audit_log."""
+    from app.models import AuditLog
+    from app.services.security import security_ready
+    n, mins = int(settings.LOGIN_LOCKOUT_ATTEMPTS or 0), int(settings.LOGIN_LOCKOUT_MINUTES or 0)
+    if n <= 0 or mins <= 0 or not uname or not security_ready(db):
+        return 0
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(minutes=mins)
+    if db_user is not None and db_user.last_login:
+        since = max(since, _utc(db_user.last_login))
+    # SQLite (test suite) keeps naive UTC timestamps; PostgreSQL compares time zones itself
+    since_param = since.replace(tzinfo=None) if db.get_bind().dialect.name == "sqlite" else since
+    q = db.query(AuditLog.created_at, AuditLog.details).filter(
+        AuditLog.action == "login_failed", AuditLog.created_at >= since_param)
+    if db_user is not None:
+        q = q.filter(AuditLog.target_user == db_user.username)
+    else:
+        q = q.filter(AuditLog.target_user.is_(None))
+    rows = q.order_by(AuditLog.created_at.desc()).limit(1000).all()
+    if db_user is None:
+        tried = uname[:50]
+        rows = [r for r in rows if (r.details or {}).get("username_tried") == tried]
+    if len(rows) < n:
+        return 0
+    unlock_at = _utc(rows[n - 1].created_at) + timedelta(minutes=mins)
+    left = (unlock_at - now).total_seconds()
+    return max(1, math.ceil(left / 60)) if left > 0 else 0
 
 
 @router.post("/login", response_model=Token)
@@ -23,6 +65,18 @@ def login(login_data: LoginRequest, request: Request, db: Session = Depends(get_
     uname = (login_data.username or "").strip()
     db_user = db.query(UsersMaster).filter(UsersMaster.username == uname).first()
     ip = client_ip(request)
+
+    # Too many recent wrong passwords for this username: refuse without checking the
+    # password at all (so guessing during the lock gains nothing).
+    left = lockout_minutes_left(db, uname, db_user)
+    if left:
+        audit_now(db, None, "login_blocked", db_user.username if db_user else None,
+                  {"minutes_left": left, **({} if db_user else {"username_tried": uname[:50]})}, ip=ip)
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Too many failed sign-in attempts. Please try again in {left} minute{'s' if left != 1 else ''}.",
+            headers={"Retry-After": str(left * 60)},
+        )
 
     legacy_ok = False
     if db_user and is_legacy_hash(db_user.password):
