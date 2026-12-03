@@ -9,7 +9,11 @@
 //                    of showing a page that belonged to the previous user.
 //   ViewAsBanner     while an IT Admin is in "View as user", a bar on top of
 //                    every page: "Viewing as … — read only" + Exit preview.
-import React, { useEffect, useState } from 'react';
+//   PhoneGuard       on a mobile phone only (audit point 5, Dec 2026): signs the
+//                    user out after 30 minutes without use, and turns off text
+//                    selection / the copy menu (input fields still work).
+//                    The server enforces the same idle limit and a 2-hour maximum.
+import React, { useEffect, useRef, useState } from 'react';
 import { View, Text, TouchableOpacity, Platform } from 'react-native';
 import { usePathname, useRouter } from 'expo-router';
 import { MaterialIcons } from '@expo/vector-icons';
@@ -18,12 +22,65 @@ import { decodeJWT, getCurrentUser, goToMyHome } from '../../utils/jwtUtils';
 import { storage } from '../../utils/storage';
 import { showAlert } from '../../utils/customModal';
 import { securityAPI, VIEW_AS_ADMIN_TOKEN, VIEW_AS_INFO } from '../../services/api';
+import { isPhone, PHONE_IDLE_MINUTES } from '../../utils/device';
 
 const SIGNED_OUT_ROUTES = ['/', '/index', '/LoginScreen'];
 
 export function NavRecorder() {
   const pathname = usePathname();
   useEffect(() => { recordPath(pathname); }, [pathname]);
+  return null;
+}
+
+const NO_SELECT_CSS = `
+  *, *::before, *::after { -webkit-user-select: none !important; user-select: none !important; -webkit-touch-callout: none !important; }
+  input, textarea, [contenteditable="true"], [contenteditable="true"] * { -webkit-user-select: text !important; user-select: text !important; -webkit-touch-callout: default !important; }
+`;
+
+export function PhoneGuard() {
+  const router = useRouter();
+  const last = useRef(Date.now());
+  useEffect(() => {
+    if (!isPhone() || Platform.OS !== 'web' || typeof window === 'undefined') return undefined;
+    // 1. no text selection / copy menu on phones
+    const style = document.createElement('style');
+    style.setAttribute('data-phone-guard', '1');
+    style.textContent = NO_SELECT_CSS;
+    document.head.appendChild(style);
+    const noCopy = (e) => {
+      const t = e.target;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
+      e.preventDefault();
+    };
+    document.addEventListener('copy', noCopy);
+    // 2. sign out after PHONE_IDLE_MINUTES without use
+    const touch = () => { last.current = Date.now(); };
+    const events = ['touchstart', 'pointerdown', 'keydown', 'scroll', 'wheel'];
+    events.forEach((ev) => window.addEventListener(ev, touch, { passive: true, capture: true }));
+    const check = async () => {
+      if (Date.now() - last.current < PHONE_IDLE_MINUTES * 60 * 1000) return;
+      if (SIGNED_OUT_ROUTES.includes(window.location.pathname)) { touch(); return; }
+      try {
+        const token = await storage.getItem('access_token');
+        if (!token) { touch(); return; }
+        await storage.removeItem('access_token');
+        await storage.setItem('session_expired', 'true');
+      } catch (e) { /* storage blocked: still leave the page */ }
+      clearHistory();
+      touch();
+      router.replace('/');
+    };
+    const timer = setInterval(check, 30 * 1000);
+    const onVisible = () => { if (document.visibilityState === 'visible') check(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      style.remove();
+      document.removeEventListener('copy', noCopy);
+      events.forEach((ev) => window.removeEventListener(ev, touch, { capture: true }));
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [router]);
   return null;
 }
 

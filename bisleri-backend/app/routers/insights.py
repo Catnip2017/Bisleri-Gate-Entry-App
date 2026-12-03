@@ -1,8 +1,9 @@
 # app/routers/insights.py - UPDATED WITH OPERATIONAL EDIT LOGIC
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 from sqlalchemy import text
 from datetime import datetime, timedelta, date
+from app.services.security import block_phone_download, log_download
 from app.utils.excel_safe import neutralize_formulas
 from app.database import get_db
 from app.models import InsightsData, DocumentData
@@ -138,6 +139,7 @@ def get_movements_summary(
 
 @router.get("/movements/export")
 def export_movements_excel(
+    request: Request,
     from_date: Optional[date] = Query(None),
     to_date: Optional[date] = Query(None),
     warehouse_code: Optional[str] = Query(None, max_length=50),
@@ -148,6 +150,7 @@ def export_movements_excel(
     current_user: UsersMaster = Depends(get_current_user),
 ):
     """Excel report of EVERY row matching the filters (no 5,000-row cap)."""
+    block_phone_download(db, current_user, request, "Gate movements (Insights)")
     import io
     from fastapi.responses import StreamingResponse
     from openpyxl import Workbook
@@ -197,6 +200,7 @@ def export_movements_excel(
         neutralize_formulas(wb); wb.save(buf)
         buf.seek(0)
         filename = f"Gate_Movements_{date.today().isoformat()}.xlsx"
+        log_download(db, current_user, request, "Gate movements (Insights)", dict(request.query_params), ws.max_row - 1, filename)
         return StreamingResponse(
             buf,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

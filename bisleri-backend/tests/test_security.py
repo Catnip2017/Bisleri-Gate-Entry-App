@@ -89,9 +89,11 @@ def test_modify_user_writes_audit_with_reason(env):
     assert res["total"] == 2 and "warehouse code: WH1 → —" in res["results"][0]["detail"] + res["results"][1]["detail"]
     ex = c.get("/security/audit/export?username=g1")
     assert ex.status_code == 200
+    # the export itself is logged as a download (Dec 2026)
+    assert db.query(AuditLog).filter(AuditLog.action == "data_exported").count() == 1
     # nothing changed -> no audit row
     c.put("/modify-user/g1", json={"role": "Security Guard"})
-    assert db.query(AuditLog).count() == 2
+    assert db.query(AuditLog).filter(AuditLog.action != "data_exported").count() == 2
 
 
 def test_settings_validation_and_history(env):

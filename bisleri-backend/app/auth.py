@@ -79,6 +79,50 @@ def make_token(user, expires_delta: timedelta = None, **extra) -> str:
 # "va" (view as user): an IT Admin's read-only preview of another user. Every
 #   change (POST/PUT/PATCH/DELETE) is refused, except ending the preview.
 PWC_ALLOWED_PATHS = {"/me/change-password", "/me/account-status", "/logout"}
+
+# ── Phone sessions (audit point 5, Dec 2026) ──────────────────────────────────
+# A login from a mobile phone gets a token that lasts MOBILE_SESSION_MAX_MINUTES and
+# carries a session id ("sid"). The server remembers when each phone session was last
+# used and refuses it after MOBILE_IDLE_MINUTES without use. Kept in memory (the backend
+# runs one worker); after a restart every phone session simply starts a fresh idle clock.
+import threading as _threading
+import time as _time
+import uuid as _uuid
+
+_phone_seen: dict = {}
+_phone_lock = _threading.Lock()
+
+
+def phone_session_claims(request) -> tuple:
+    """(expires_delta, extra claims) for a new token: shorter + 'mob'/'sid' on a phone."""
+    from app.utils.device import is_phone
+    if not is_phone(request):
+        return None, {}
+    mins = min(int(settings.MOBILE_SESSION_MAX_MINUTES or 120), int(settings.ACCESS_TOKEN_EXPIRE_MINUTES or 480))
+    sid = _uuid.uuid4().hex
+    with _phone_lock:
+        _phone_seen[sid] = _time.time()
+    return timedelta(minutes=mins), {"mob": 1, "sid": sid}
+
+
+def _phone_idle_check(payload: dict) -> None:
+    sid = payload.get("sid")
+    if not payload.get("mob") or not sid:
+        return
+    idle = max(1, int(settings.MOBILE_IDLE_MINUTES or 30)) * 60
+    now = _time.time()
+    with _phone_lock:
+        last = _phone_seen.get(sid)
+        if last is not None and now - last > idle:
+            _phone_seen.pop(sid, None)
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
+                                detail=f"Session expired after {int(settings.MOBILE_IDLE_MINUTES or 30)} minutes without use.",
+                                headers={"WWW-Authenticate": "Bearer"})
+        _phone_seen[sid] = now
+        if len(_phone_seen) > 5000:          # drop sessions idle longer than any token lives
+            cut = now - max(idle, int(settings.MOBILE_SESSION_MAX_MINUTES or 120) * 60)
+            for k in [k for k, v in _phone_seen.items() if v < cut]:
+                _phone_seen.pop(k, None)
 VIEW_AS_ALLOWED_WRITES = {"/security/view-as/end", "/logout"}
 VIEW_AS_MINUTES = 30
 
@@ -122,6 +166,8 @@ async def get_current_user(
             detail="Account deactivated — contact your IT Admin.",
             headers={"WWW-Authenticate": "Bearer"},
         )
+
+    _phone_idle_check(payload)
 
     path = _path(request)
     if payload.get("pwc") and path not in PWC_ALLOWED_PATHS:

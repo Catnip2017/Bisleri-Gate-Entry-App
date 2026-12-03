@@ -14,9 +14,10 @@ import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
+from app.services.security import block_phone_download, log_download
 from app.auth import get_current_user
 from app.config import settings
 from app.models import UsersMaster
@@ -77,8 +78,9 @@ def list_documents(kind: str, current_user: UsersMaster = Depends(get_current_us
 
 
 @router.get("/{kind}/download")
-def download_document(kind: str, file: str = Query(..., max_length=255),
+def download_document(request: Request, kind: str, file: str = Query(..., max_length=255),
                       current_user: UsersMaster = Depends(get_current_user)):
+    block_phone_download(None, current_user, request, "Document (PDF)")
     folder = _folder(kind, current_user)
     # Only an exact name of a PDF that is directly in the folder is served —
     # no paths, no "..", nothing outside the folder.
@@ -89,4 +91,5 @@ def download_document(kind: str, file: str = Query(..., max_length=255),
     path = os.path.realpath(os.path.join(folder, file))
     if os.path.dirname(path) != folder or not os.path.isfile(path):
         raise HTTPException(status_code=404, detail="Document not found")
+    log_download(None, current_user, request, "Document (PDF)", {"kind": kind, **dict(request.query_params)}, None, file)
     return FileResponse(path, media_type="application/pdf", filename=file)

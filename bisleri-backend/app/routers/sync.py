@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from app.auth import get_current_user
 from app.utils.errors import internal_error
 from app.utils.roles import normalize_roles
@@ -17,8 +17,11 @@ def _require_itadmin(current_user: UsersMaster = Depends(get_current_user)) -> U
 
 
 @router.post("/manual")
-async def manual_sync(current_user: UsersMaster = Depends(_require_itadmin)):
+async def manual_sync(request: Request, current_user: UsersMaster = Depends(_require_itadmin)):
     """Manually trigger the full mfabric → document_data sync (same logic as the auto-scheduler)."""
+    from app.services.security import audit_event
+    audit_event(None, current_user.username, "manual_sync_run", None,
+                {"summary": "mfabric → document_data sync started by hand"}, request=request)
     try:
         import csv_to_DB as _sync  # noqa: N813
         _sync.push_to_document_data()

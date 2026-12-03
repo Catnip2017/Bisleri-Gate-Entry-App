@@ -1228,6 +1228,11 @@ def force_close_gate_pass(
         gp.close_reason = payload.close_reason
         _log_event(db, gp, "FORCE_CLOSE", current_user, remarks=payload.close_reason,
                    details={"outstanding_at_close": outstanding})
+        # admin data change -> Security audit trail too (audit point 3, Dec 2026)
+        from app.services.security import audit as _audit
+        _audit(db, current_user.username, "gate_pass_force_closed", None,
+               {"summary": f"{gp.gate_pass_no}: closed without return ({len(outstanding)} line(s) outstanding)",
+                "pass_id": gp.id, "outstanding": outstanding}, payload.close_reason)
         db.commit()
         return {"message": "Gate pass closed without return", "gate_pass_no": gp.gate_pass_no, "status": gp.status}
     except HTTPException:

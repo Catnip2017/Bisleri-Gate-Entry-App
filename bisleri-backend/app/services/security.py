@@ -142,6 +142,7 @@ DEFAULTS = {
     "alert_email": "false",
     "alert_emails": "",
     "exempt_users": "",
+    "auto_disable": "false",
 }
 LABELS = {
     "inactive_days": "Inactive account limit (days)",
@@ -152,6 +153,7 @@ LABELS = {
     "alert_email": "Send alert email",
     "alert_emails": "Alert email recipients",
     "exempt_users": "Exempt users",
+    "auto_disable": "Auto-disable inactive accounts",
 }
 
 
@@ -186,6 +188,7 @@ def typed_settings(db: Session) -> dict:
         "alert_email": _as_bool(v["alert_email"]),
         "alert_emails": [e.strip() for e in v["alert_emails"].replace(";", ",").split(",") if e.strip()],
         "exempt_users": [u.strip() for u in v["exempt_users"].split(",") if u.strip()],
+        "auto_disable": _as_bool(v["auto_disable"]),
     }
 
 
@@ -285,9 +288,12 @@ def run_dormant_check(db: Session, now: Optional[datetime] = None, send_email: b
     if not security_ready(db):
         return {"skipped": "migration b9e4d2a7c1f5 not applied"}
     s = typed_settings(db)
-    if not s["alerts_enabled"]:
-        return {"skipped": "alerts switched off in Security Settings"}
     now = now or datetime.now()
+    disabled = auto_disable_inactive(db, now) if s["auto_disable"] else []
+    if not s["alerts_enabled"]:
+        if disabled:
+            db.commit()
+        return {"skipped": "alerts switched off in Security Settings", "auto_disabled": len(disabled)}
     found = find_dormant(db, now)
     current = {(f["username"], f["kind"]) for f in found}
     open_alerts = db.query(SecurityAlert).filter(SecurityAlert.status == "open").all()
@@ -325,9 +331,87 @@ def run_dormant_check(db: Session, now: Optional[datetime] = None, send_email: b
             for a in new:
                 a.emailed_at = now
     audit(db, None, "dormant_check", None, {"new": len(new), "open": len(found), "resolved": resolved,
-                                            "emailed": emailed})
+                                            "emailed": emailed, "auto_disabled": len(disabled)})
     db.commit()
-    return {"new": len(new), "open": len(found), "resolved": resolved, "emailed": emailed}
+    return {"new": len(new), "open": len(found), "resolved": resolved, "emailed": emailed,
+            "auto_disabled": len(disabled)}
+
+
+def auto_disable_inactive(db: Session, now: Optional[datetime] = None) -> list:
+    """Audit point 2 (Dec 2026), only when "Auto-disable inactive accounts" is ON in Security
+    Settings (off by default). Disables - never deletes - active accounts not used for the
+    inactive limit (same days as the alert). Not touched: exempt users, accounts never used
+    (they keep their alert only), IT Admins (so nobody locks out the people who can re-enable),
+    and accounts an IT Admin re-enabled less than the limit ago (a fresh start).
+    Each one is recorded as "User auto-disabled" by system. The caller commits."""
+    from app.models import UsersMaster
+    from app.utils.roles import normalize_roles
+    now = now or datetime.now()
+    limit = typed_settings(db)["inactive_days"]
+    reenabled = {}
+    for u, at in db.query(AuditLog.target_user, AuditLog.created_at).filter(AuditLog.action == "user_activated").all():
+        at = at.replace(tzinfo=None) if at and at.tzinfo else at
+        if u and at and (u not in reenabled or at > reenabled[u]):
+            reenabled[u] = at
+    out = []
+    for f in find_dormant(db, now):
+        if f["kind"] != "inactive":
+            continue
+        user = db.query(UsersMaster).filter(UsersMaster.username == f["username"]).first()
+        if user is None or user.is_active is False or "itadmin" in normalize_roles(user.role):
+            continue
+        back = reenabled.get(user.username)
+        if back and _days(back, now) < limit:
+            continue
+        user.is_active = False
+        audit(db, None, "user_auto_disabled", user.username,
+              {"days": f["days"], "limit": limit, "role": user.role})
+        out.append(user.username)
+    if out:
+        db.flush()
+    return out
+
+
+# ── Downloads: log every export, block them on phones (audit points 3 and 5, Dec 2026) ──
+def audit_event(db: Optional[Session], actor, action, target_user=None, details=None, reason=None, request=None) -> None:
+    """Audit row in its own transaction; opens a session when the endpoint has none
+    (e.g. the RPA exports read another database). Never breaks the request."""
+    own = db is None
+    if own:
+        from app.database import SessionLocal
+        db = SessionLocal()
+    try:
+        audit_now(db, actor, action, target_user, details, reason, client_ip(request))
+    except Exception:  # noqa: BLE001
+        logger.exception("audit_event failed (%s)", action)
+    finally:
+        if own:
+            db.close()
+
+
+def _who(user) -> dict:
+    by = getattr(user, "view_as_by", None)
+    return {"view_as_by": by} if by else {}
+
+
+def block_phone_download(db: Optional[Session], user, request, what: str) -> None:
+    """No Excel / PDF downloads from mobile phones, for every role. The attempt is logged."""
+    from fastapi import HTTPException
+    from app.utils.device import is_phone, PHONE_DOWNLOAD_MSG
+    if is_phone(request):
+        audit_event(db, getattr(user, "username", None), "download_blocked", None,
+                    {"what": what, "device": "phone", **_who(user)}, request=request)
+        raise HTTPException(status_code=403, detail=PHONE_DOWNLOAD_MSG)
+
+
+def log_download(db: Optional[Session], user, request, what: str, filters: Optional[dict] = None,
+                 rows: Optional[int] = None, file: Optional[str] = None) -> None:
+    """One "Data exported" row per download: who, what, filters, rows, file, device, IP."""
+    from app.utils.device import is_phone
+    clean = {k: v for k, v in (filters or {}).items() if v not in (None, "", [], {})}
+    details = {"what": what, "filters": clean, "rows": rows, "device": "phone" if is_phone(request) else "computer",
+               **({"file": file} if file else {}), **_who(user)}
+    audit_event(db, getattr(user, "username", None), "data_exported", None, details, request=request)
 
 
 # ── Email through Microsoft Graph (client-credentials app registration) ──────

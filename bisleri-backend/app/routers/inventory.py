@@ -36,6 +36,7 @@ from sqlalchemy import func, or_
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.orm import Session
 
+from app.services.security import block_phone_download, log_download
 from app.utils.excel_safe import neutralize_formulas
 from app.auth import get_current_user
 from app.database import get_db
@@ -44,7 +45,7 @@ from app.models.inventory import (
     BlinkitStoreMaster, InventorySubmission, InventoryEntry, InventoryEntryHistory, WarehouseStoreMapping,
 )
 from app.services.inventory_access import user_scope
-from app.services.security import audit, diff, client_ip
+from app.services.security import audit, diff, client_ip  # noqa: F401
 from app.utils.errors import internal_error
 
 router = APIRouter(prefix="/inventory", tags=["Inventory Portal"])
@@ -344,7 +345,8 @@ TEMPLATE_HEADERS_GUIDED = ["Date (DD/MM/YYYY)", "BIPL Warehouse Code", "Blinkit 
 
 
 @router.get("/template")
-def download_template(db: Session = Depends(get_db), current_user: UsersMaster = Depends(get_current_user)):
+def download_template(request: Request, db: Session = Depends(get_db), current_user: UsersMaster = Depends(get_current_user)):
+    block_phone_download(db, current_user, request, "Inventory upload template")
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill
     from openpyxl.worksheet.datavalidation import DataValidation
@@ -389,6 +391,7 @@ def download_template(db: Session = Depends(get_db), current_user: UsersMaster =
         notes.append([line])
     notes.column_dimensions["A"].width = 120
     buf = io.BytesIO(); neutralize_formulas(wb); wb.save(buf); buf.seek(0)
+    log_download(db, current_user, request, "Inventory upload template", dict(request.query_params), None, None)
     return StreamingResponse(
         buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": 'attachment; filename="Inventory_Upload_Template.xlsx"'},
@@ -396,10 +399,11 @@ def download_template(db: Session = Depends(get_db), current_user: UsersMaster =
 
 
 @router.get("/template/guided")
-def download_guided_template(db: Session = Depends(get_db), current_user: UsersMaster = Depends(get_current_user)):
+def download_guided_template(request: Request, db: Session = Depends(get_db), current_user: UsersMaster = Depends(get_current_user)):
     """Dropdown template: every choice is picked from a list, nothing to type except
     Quantity, Batch and Mfg date. The store list follows the warehouse picked on the
     same row (warehouse -> store mapping). The plain template stays as it is."""
+    block_phone_download(db, current_user, request, "Inventory dropdown template")
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill, Alignment
     from openpyxl.utils import get_column_letter
@@ -496,6 +500,7 @@ def download_guided_template(db: Session = Depends(get_db), current_user: UsersM
         notes.append([line])
     notes.column_dimensions["A"].width = 130
     buf = io.BytesIO(); neutralize_formulas(wb, skip_sheets=("Inventory",)); wb.save(buf); buf.seek(0)
+    log_download(db, current_user, request, "Inventory dropdown template", dict(request.query_params), None, None)
     return StreamingResponse(
         buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": 'attachment; filename="Inventory_Upload_Template_Dropdown.xlsx"'},
@@ -667,6 +672,7 @@ def list_entries(
 
 @router.get("/export")
 def export_entries(
+    request: Request,
     date_from: date = Query(...),
     date_to: date = Query(...),
     warehouses: Optional[str] = Query(None, max_length=2000),
@@ -675,6 +681,7 @@ def export_entries(
     db: Session = Depends(get_db),
     current_user: UsersMaster = Depends(get_current_user),
 ):
+    block_phone_download(db, current_user, request, "Inventory export")
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill
 
@@ -717,6 +724,7 @@ def export_entries(
     except Exception as e:
         raise internal_error("Export error", e)
     fname = f"Inventory_{date_from.isoformat()}_to_{date_to.isoformat()}.xlsx"
+    log_download(db, current_user, request, "Inventory export", dict(request.query_params), ws.max_row - 1, fname)
     return StreamingResponse(
         buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{fname}"'},
@@ -891,6 +899,9 @@ def edit_entry(entry_id: int, payload: EntryEdit, db: Session = Depends(get_db),
         if wh != old["warehouse_code"]:
             e.warehouse_name = checker.wh_names.get(wh) or None
         e.updated_by, e.updated_at = current_user.username, func.now()
+        audit(db, current_user.username, "inventory_line_edited", None,
+              {"summary": f"line {e.id}: " + "; ".join(f"{HISTORY_LABELS.get(f, f)} {o or '—'} → {n or '—'}" for f, o, n in changes),
+               "entry_id": e.id, "change_ref": ref}, reason)
         db.commit()
         db.refresh(e)
     except Exception as ex:
@@ -913,6 +924,9 @@ def withdraw_entry(entry_id: int, payload: EntryWithdraw, db: Session = Depends(
                                      reason=reason, changed_by=current_user.username))
         e.is_active = False
         e.updated_by, e.updated_at = current_user.username, func.now()
+        audit(db, current_user.username, "inventory_line_withdrawn", None,
+              {"summary": f"line {e.id}: {e.inv_date.isoformat()} {e.store_code} {e.warehouse_code} {e.sku_code} — {e.quantity} case(s)",
+               "entry_id": e.id}, reason)
         db.commit()
     except Exception as ex:
         db.rollback()

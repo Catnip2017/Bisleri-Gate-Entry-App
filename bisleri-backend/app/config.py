@@ -126,6 +126,10 @@ class Settings(BaseSettings):
     # window. It unlocks by itself - the account is never disabled. 0 attempts = switched off.
     LOGIN_LOCKOUT_ATTEMPTS: int = Field(default=5, env="LOGIN_LOCKOUT_ATTEMPTS")
     LOGIN_LOCKOUT_MINUTES: int = Field(default=15, env="LOGIN_LOCKOUT_MINUTES")
+    # Sessions started on a mobile phone (audit point 5, Dec 2026): signed out after
+    # MOBILE_IDLE_MINUTES without use and after MOBILE_SESSION_MAX_MINUTES at most.
+    MOBILE_IDLE_MINUTES: int = Field(default=30, env="MOBILE_IDLE_MINUTES")
+    MOBILE_SESSION_MAX_MINUTES: int = Field(default=120, env="MOBILE_SESSION_MAX_MINUTES")
 
     # Documents (27 Nov 2026): folders holding the PDFs listed in the app.
     # Process Solution Documents = IT Admin only; User Guides = every user.

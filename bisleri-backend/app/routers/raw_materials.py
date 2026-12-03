@@ -1,7 +1,8 @@
 # app/routers/raw_materials.py
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status, Request
 from sqlalchemy.orm import Session
 from sqlalchemy import text, func
+from app.services.security import block_phone_download, log_download
 from app.utils.excel_safe import neutralize_formulas
 from app.database import get_db
 from app.schemas.raw_materials_schemas import RawMaterialsCreate, RawMaterialsResponse, RawMaterialsEdit
@@ -195,6 +196,7 @@ def rm_summary(
 
 @router.get("/export")
 def export_rm_entries_excel(
+    request: Request,
     from_date: date | None = Query(None),
     to_date: date | None = Query(None),
     warehouse_code: str | None = Query(None, max_length=50),
@@ -207,6 +209,7 @@ def export_rm_entries_excel(
     """RM Insights "Download Report" (25 Nov 2026): Excel of EVERY raw-material
     movement matching the filters (no 5,000-row cap). Same filters and the
     same warehouse scope as /rm/entries. IT Admin and Security Admin only."""
+    block_phone_download(db, current_user, request, "Raw materials (Insights)")
     import io
     from fastapi.responses import StreamingResponse
     from openpyxl import Workbook
@@ -262,6 +265,7 @@ def export_rm_entries_excel(
         neutralize_formulas(wb); wb.save(buf)
         buf.seek(0)
         filename = f"RM_Movements_{date.today().isoformat()}.xlsx"
+        log_download(db, current_user, request, "Raw materials (Insights)", dict(request.query_params), ws.max_row - 1, None)
         return StreamingResponse(
             buf,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

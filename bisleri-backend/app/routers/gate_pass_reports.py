@@ -19,11 +19,12 @@ import logging
 from collections import Counter
 from datetime import date, datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy.sql import func
 
+from app.services.security import block_phone_download, log_download
 from app.auth import get_current_user
 from app.database import get_db
 from app.models import UsersMaster
@@ -296,6 +297,7 @@ def creator_report(
 
 @router.get("/creator/export")
 def creator_report_export(
+    request: Request,
     fy: str | None = Query(None),
     status: str | None = Query(None),
     pass_type: str | None = Query(None),
@@ -304,6 +306,7 @@ def creator_report_export(
     db: Session = Depends(get_db),
     current_user: UsersMaster = Depends(_require_initiator),
 ):
+    block_phone_download(db, current_user, request, "Gate pass creator register")
     fy_label = fy or _current_fy_label()
     status_list, pass_type_list = _parse_csv(status), _parse_csv(pass_type)
     summary, _rows, flat = _build_creator_report(
@@ -316,6 +319,7 @@ def creator_report_export(
         fy_label, current_user.department, summary, flat, _generated_note(fy_label), filters_desc
     )
     filename = f"Gate_Pass_Creator_FY_Register_{fy_label}.xlsx"
+    log_download(db, current_user, request, "Gate pass creator register", dict(request.query_params), len(flat), filename)
     return StreamingResponse(
         buf,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -515,6 +519,7 @@ def dispatcher_report(
 
 @router.get("/dispatcher/export")
 def dispatcher_report_export(
+    request: Request,
     fy: str | None = Query(None),
     status: str | None = Query(None),
     pass_type: str | None = Query(None),
@@ -524,6 +529,7 @@ def dispatcher_report_export(
     db: Session = Depends(get_db),
     current_user: UsersMaster = Depends(_require_guard),
 ):
+    block_phone_download(db, current_user, request, "Gate pass dispatcher reconciliation")
     fy_label = fy or _current_fy_label()
     status_list, pass_type_list = _parse_csv(status), _parse_csv(pass_type)
     department_list = _parse_csv(department)
@@ -539,6 +545,7 @@ def dispatcher_report_export(
         fy_label, summary, flat, dept_summary, _generated_note(fy_label), filters_desc
     )
     filename = f"Gate_Pass_Dispatcher_FY_Item_Reconciliation_{fy_label}.xlsx"
+    log_download(db, current_user, request, "Gate pass dispatcher reconciliation", dict(request.query_params), len(flat), filename)
     return StreamingResponse(
         buf,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

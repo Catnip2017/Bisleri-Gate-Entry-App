@@ -2,10 +2,12 @@
 // (26 Nov 2026, IT Admin only).
 //
 //   Alerts       dormant accounts found by the nightly check (inactive 90
-//                days, warning from day 75, never used in 30 days). Nothing
-//                is ever disabled automatically — open the user and decide.
+//                days, warning from day 75, never used in 30 days). Open the
+//                user and decide; optional auto-disable (Settings, off by default).
 //   Audit trail  every access change, disable/enable, delete, password
 //                reset, failed login and settings change; filter + Excel.
+//   Reviews      "Mark as reviewed" for the audit trail and the quarterly
+//                access review record - evidence for the auditor (Dec 2026).
 //   Settings     the limits, alert switches, alert email recipients and
 //                exempt users, with their own change history.
 //
@@ -343,7 +345,11 @@ function SettingsPanel() {
           <NumField label="Warn from (days)" value={form.warning_days} onChange={(v) => set('warning_days', v)} hint="Early warning before the limit" />
           <NumField label="Never used within (days)" value={form.never_used_days} onChange={(v) => set('never_used_days', v)} hint="Counted from when the account was created" />
         </View>
-        <Text style={{ fontSize: 12, color: C.amber, marginTop: 10 }}>Accounts are never disabled automatically. Alerts only — the IT Admin decides.</Text>
+        <View style={{ marginTop: 10 }}>
+          <Toggle label="Auto-disable inactive accounts" value={form.auto_disable} onChange={(v) => set('auto_disable', v)}
+            hint={`Every night, accounts not used for ${form.inactive_days || '—'} days are disabled (never deleted). Not affected: exempt users, never-used accounts, IT Admins, and accounts an IT Admin re-enabled within that time. Re-enable in User Management.`} />
+        </View>
+        {!form.auto_disable ? <Text style={{ fontSize: 12, color: C.amber, marginTop: 6 }}>Auto-disable is off: alerts only — the IT Admin decides.</Text> : null}
       </View>
 
       <View style={[CARD, { zIndex: 20 }]}>
@@ -394,7 +400,167 @@ function SettingsPanel() {
   );
 }
 
-const SUB = ['Alerts', 'Audit trail', 'Settings'];
+// ── Reviews: evidence for the auditor (audit points 3 and 4, Dec 2026) ───────
+//   Audit trail reviews  a reviewer marks a period of the audit trail as reviewed
+//   Access reviews       the quarterly user access review is recorded here
+// Both are saved as add-only rows in the audit trail.
+const dOf = (s) => (s ? new Date(`${s}T00:00:00`) : null);
+const dmy = (s) => (s ? `${s.slice(8, 10)}/${s.slice(5, 7)}/${s.slice(0, 4)}` : '—');
+const quarterLabel = () => { const d = new Date(); return `Q${Math.floor(d.getMonth() / 3) + 1} ${d.getFullYear()}`; };
+
+function ReviewsPanel() {
+  const [ar, setAr] = useState(null);           // audit reviews
+  const [acc, setAcc] = useState(null);         // access reviews
+  const [err, setErr] = useState('');
+  const [from, setFrom] = useState(null);
+  const [to, setTo] = useState(null);
+  const [notes, setNotes] = useState('');
+  const [savingA, setSavingA] = useState(false);
+  const [form, setForm] = useState({ label: quarterLabel(), users: '', removed: '0', file: '', notes: '' });
+  const [savingB, setSavingB] = useState(false);
+
+  const load = async () => {
+    setErr('');
+    try {
+      const [a, b] = await Promise.all([securityAPI.getAuditReviews(), securityAPI.getAccessReviews()]);
+      setAr(a); setAcc(b);
+      setFrom(dOf(a.suggested_from)); setTo(dOf(a.suggested_to));
+      if (b.last_full_export) {
+        setForm((f) => ({ ...f, users: f.users || String(b.last_full_export.rows ?? ''), file: f.file || (b.last_full_export.file || '') }));
+      }
+    } catch (e) {
+      if (e?.response?.status === 503) setAr({ ready: false }); else setErr(handleAPIError(e));
+    }
+  };
+  useEffect(() => { load(); }, []);
+  if (ar && ar.ready === false) return <NotReady />;
+  if (err) return <Text style={{ color: C.red }}>{err}</Text>;
+  if (!ar || !acc) return <ActivityIndicator color={C.green} />;
+
+  const markReviewed = () => {
+    if (!from || !to) { showAlert('Mark as reviewed', 'Pick the period you reviewed.'); return; }
+    if (from > to) { showAlert('Mark as reviewed', "'From' date is after 'To' date."); return; }
+    confirmAction({
+      title: 'Mark as reviewed',
+      message: `Record that you reviewed the audit trail from ${dmy(iso(from))} to ${dmy(iso(to))}? This is kept as evidence and cannot be edited.`,
+      confirmText: 'Mark as reviewed',
+      onConfirm: async () => {
+        setSavingA(true);
+        try {
+          const r = await securityAPI.addAuditReview({ period_from: iso(from), period_to: iso(to), notes: notes.trim() || null });
+          setNotes(''); await load();
+          showAlert('Saved', `Review recorded (${r.entries.toLocaleString()} entries in the period).`);
+        } catch (e) { showAlert('Mark as reviewed', handleAPIError(e)); }
+        finally { setSavingA(false); }
+      },
+    });
+  };
+  const recordAccess = async () => {
+    const users = Number(form.users); const removed = Number(form.removed || 0);
+    if (!form.label.trim()) { showAlert('Access review', 'Give the review a name, e.g. Q4 2026.'); return; }
+    if (!(users >= 1) || !(removed >= 0)) { showAlert('Access review', 'Users reviewed must be 1 or more; accesses removed 0 or more.'); return; }
+    setSavingB(true);
+    try {
+      await securityAPI.addAccessReview({ label: form.label.trim(), users_reviewed: users, accesses_removed: removed,
+        file_name: form.file.trim() || null, notes: form.notes.trim() || null });
+      setForm({ label: quarterLabel(), users: '', removed: '0', file: '', notes: '' });
+      await load();
+      showAlert('Saved', 'Access review recorded.');
+    } catch (e) { showAlert('Access review', handleAPIError(e)); }
+    finally { setSavingB(false); }
+  };
+  const last = ar.reviews[0];
+  const lastAcc = acc.reviews[0];
+
+  return (
+    <View style={{ gap: 14 }}>
+      <View style={[CARD, { zIndex: 20 }]}>
+        <Text style={TITLE}>Audit trail reviews</Text>
+        <Text style={{ fontSize: 13, color: C.text, marginBottom: 10 }}>
+          {last ? `Last reviewed by ${last.by} on ${fmtStamp(last.at)} (period ${dmy(last.from)} – ${dmy(last.to)}). ` : 'No review recorded yet. '}
+          <Text style={{ fontWeight: '700', color: ar.not_reviewed_entries ? C.amber : C.green }}>
+            {ar.not_reviewed_entries.toLocaleString()} entr{ar.not_reviewed_entries === 1 ? 'y' : 'ies'} since then not yet reviewed.
+          </Text>
+        </Text>
+        <View style={{ flexDirection: 'row', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+          <View style={{ width: 170 }}><DateField label="Reviewed from" value={from} onChange={setFrom} /></View>
+          <View style={{ width: 170 }}><DateField label="Reviewed to" value={to} onChange={setTo} maxDate={new Date()} /></View>
+          <View style={{ flex: 1, minWidth: 220 }}>
+            <Text style={{ fontSize: 13, fontWeight: '600', color: C.text, marginBottom: 6 }}>Notes (optional)</Text>
+            <TextInput value={notes} onChangeText={setNotes} maxLength={500} placeholder="e.g. Checked all access changes and exports — nothing unusual"
+              placeholderTextColor={C.muted} style={INPUT} accessibilityLabel="Review notes" />
+          </View>
+          <Btn label="Mark as reviewed" onPress={markReviewed} busy={savingA} />
+        </View>
+        <Text style={{ fontSize: 11.5, color: C.muted, marginTop: 8 }}>Use the Audit trail tab to go through the period first (filters + Download Excel).</Text>
+        {ar.reviews.length ? (
+          <View style={{ marginTop: 12 }}>
+            {ar.reviews.slice(0, 12).map((r, i) => (
+              <View key={r.id} style={{ flexDirection: 'row', gap: 10, paddingVertical: 7, borderTopWidth: i ? 1 : 1, borderTopColor: '#EEF3F1', flexWrap: 'wrap' }}>
+                <Text style={{ width: 150, fontSize: 12, color: C.sub }}>{fmtStamp(r.at)}</Text>
+                <Text style={{ width: 110, fontSize: 12.5, fontWeight: '700', color: C.text }}>{r.by}</Text>
+                <Text style={{ width: 210, fontSize: 12.5, color: '#2B3A42' }}>{dmy(r.from)} – {dmy(r.to)} · {Number(r.entries || 0).toLocaleString()} entries</Text>
+                <Text style={{ flex: 1, minWidth: 180, fontSize: 12, color: C.muted }}>{r.notes || ''}</Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
+      </View>
+
+      <View style={CARD}>
+        <Text style={TITLE}>Access reviews (quarterly)</Text>
+        <Text style={{ fontSize: 13, color: C.text, marginBottom: 4 }}>
+          1. Users tab → Download Excel (all users). 2. Department heads mark keep / remove. 3. Remove access in User Management. 4. Record the review here.
+        </Text>
+        <Text style={{ fontSize: 12.5, color: C.sub, marginBottom: 10 }}>
+          {lastAcc ? `Last review: ${lastAcc.label} by ${lastAcc.by} on ${fmtStamp(lastAcc.at)}. ` : 'No access review recorded yet. '}
+          {acc.last_full_export ? `Last full users export: ${fmtStamp(acc.last_full_export.at)} by ${acc.last_full_export.by} (${acc.last_full_export.rows} users).` : 'No full users export yet.'}
+        </Text>
+        <View style={{ flexDirection: 'row', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+          <View style={{ width: 130 }}>
+            <Text style={{ fontSize: 13, fontWeight: '600', color: C.text, marginBottom: 6 }}>Review</Text>
+            <TextInput value={form.label} onChangeText={(t) => setForm((f) => ({ ...f, label: t }))} maxLength={50} style={INPUT} accessibilityLabel="Review name" />
+          </View>
+          <View style={{ width: 130 }}>
+            <Text style={{ fontSize: 13, fontWeight: '600', color: C.text, marginBottom: 6 }}>Users reviewed</Text>
+            <TextInput value={form.users} onChangeText={(t) => setForm((f) => ({ ...f, users: t.replace(/[^0-9]/g, '') }))} keyboardType="number-pad" style={INPUT} accessibilityLabel="Users reviewed" />
+          </View>
+          <View style={{ width: 140 }}>
+            <Text style={{ fontSize: 13, fontWeight: '600', color: C.text, marginBottom: 6 }}>Accesses removed</Text>
+            <TextInput value={form.removed} onChangeText={(t) => setForm((f) => ({ ...f, removed: t.replace(/[^0-9]/g, '') }))} keyboardType="number-pad" style={INPUT} accessibilityLabel="Accesses removed" />
+          </View>
+          <View style={{ flex: 1, minWidth: 200 }}>
+            <Text style={{ fontSize: 13, fontWeight: '600', color: C.text, marginBottom: 6 }}>File used</Text>
+            <TextInput value={form.file} onChangeText={(t) => setForm((f) => ({ ...f, file: t }))} maxLength={200} placeholder="Users_Access_….xlsx" placeholderTextColor={C.muted} style={INPUT} accessibilityLabel="File used" />
+          </View>
+        </View>
+        <View style={{ flexDirection: 'row', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end', marginTop: 10 }}>
+          <View style={{ flex: 1, minWidth: 240 }}>
+            <Text style={{ fontSize: 13, fontWeight: '600', color: C.text, marginBottom: 6 }}>Notes (optional)</Text>
+            <TextInput value={form.notes} onChangeText={(t) => setForm((f) => ({ ...f, notes: t }))} maxLength={500} placeholder="e.g. Signed off by department heads; 3 leavers removed"
+              placeholderTextColor={C.muted} style={INPUT} accessibilityLabel="Access review notes" />
+          </View>
+          <Btn label="Record access review" onPress={recordAccess} busy={savingB} />
+        </View>
+        {acc.reviews.length ? (
+          <View style={{ marginTop: 12 }}>
+            {acc.reviews.slice(0, 12).map((r) => (
+              <View key={r.id} style={{ flexDirection: 'row', gap: 10, paddingVertical: 7, borderTopWidth: 1, borderTopColor: '#EEF3F1', flexWrap: 'wrap' }}>
+                <Text style={{ width: 150, fontSize: 12, color: C.sub }}>{fmtStamp(r.at)}</Text>
+                <Text style={{ width: 80, fontSize: 12.5, fontWeight: '700', color: C.text }}>{r.label}</Text>
+                <Text style={{ width: 110, fontSize: 12.5, color: C.text }}>{r.by}</Text>
+                <Text style={{ width: 230, fontSize: 12.5, color: '#2B3A42' }}>{r.users_reviewed} users · {r.accesses_removed} removed</Text>
+                <Text style={{ flex: 1, minWidth: 180, fontSize: 12, color: C.muted }}>{[r.file, r.notes].filter(Boolean).join(' · ')}</Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+const SUB = ['Alerts', 'Audit trail', 'Reviews', 'Settings'];
 export default function SecurityScreen({ onOpenUser, onAlertCount }) {
   const [tab, setTab] = useState('Alerts');
   return (
@@ -410,6 +576,7 @@ export default function SecurityScreen({ onOpenUser, onAlertCount }) {
       </View>
       {tab === 'Alerts' && <AlertsPanel onOpenUser={onOpenUser} onCount={onAlertCount} />}
       {tab === 'Audit trail' && <AuditPanel />}
+      {tab === 'Reviews' && <ReviewsPanel />}
       {tab === 'Settings' && <SettingsPanel />}
     </ScrollView>
   );

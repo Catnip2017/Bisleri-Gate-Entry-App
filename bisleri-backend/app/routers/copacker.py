@@ -179,6 +179,9 @@ def register_location(
     db.add(loc)
     db.commit()
     db.refresh(loc)
+    from app.services.security import audit_event
+    audit_event(db, current_user.username, "copacker_setup_changed", None,
+                {"summary": f"location '{loc.location_name}' registered"})
     return loc
 
 
@@ -230,6 +233,9 @@ def register_asset(
         existing.asset_model_id = payload.asset_model_id.strip()
         db.commit()
         db.refresh(existing)
+        from app.services.security import audit_event
+        audit_event(db, current_user.username, "copacker_setup_changed", None,
+                    {"summary": f"asset re-mapped: {payload.location_name.strip()} line {payload.line_no} = {payload.asset_model_id.strip()}"})
         return existing
 
     asset = CopackerAsset(
@@ -240,6 +246,9 @@ def register_asset(
     db.add(asset)
     db.commit()
     db.refresh(asset)
+    from app.services.security import audit_event
+    audit_event(db, current_user.username, "copacker_setup_changed", None,
+                {"summary": f"asset registered: {payload.location_name.strip()} line {payload.line_no} = {payload.asset_model_id.strip()}"})
     return asset
 
 

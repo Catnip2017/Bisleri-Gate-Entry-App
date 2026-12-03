@@ -11,7 +11,7 @@
 // there is exactly one dark-mode signal in the app.
 import Head from 'expo-router/head';
 import MobileGate from '../components/ui/MobileGate';
-import { NavRecorder, TabSessionWatch, ViewAsBanner } from '../components/ui/SessionLayer';
+import { NavRecorder, TabSessionWatch, ViewAsBanner, PhoneGuard } from '../components/ui/SessionLayer';
 import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native';
 import { useFonts } from 'expo-font';
 import { Stack } from 'expo-router';
@@ -38,6 +38,8 @@ function AppNavigator() {
           changed in another tab, "View as user" banner */}
       <NavRecorder />
       <TabSessionWatch />
+      {/* Phones only: 30-minute idle sign-out, no text selection (audit, Dec 2026) */}
+      <PhoneGuard />
       <View style={{ flex: 1 }}>
       <ViewAsBanner />
       <View style={{ flex: 1 }}>

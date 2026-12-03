@@ -5,6 +5,7 @@ import { Platform } from 'react-native';
 import * as Device from 'expo-device';
 import { getCurrentUser } from '../utils/jwtUtils';
 import { router } from 'expo-router';
+import { isPhone, PHONE_DOWNLOAD_MSG } from '../utils/device';
 
 // API URL is set in .env as EXPO_PUBLIC_API_URL
 // Server  : EXPO_PUBLIC_API_URL=https://123.63.20.237:19000/api  (through Nginx)
@@ -27,6 +28,14 @@ const api = axios.create({
 // Request interceptor to add auth token
 api.interceptors.request.use(
   async (config) => {
+    // Audit point 5 (Dec 2026): no file downloads on mobile phones, for every role.
+    // The server refuses them too; stopping here gives the same clear message at once.
+    if (config.responseType === 'blob' && isPhone()) {
+      const err = new Error(PHONE_DOWNLOAD_MSG);
+      err.config = config;
+      err.response = { status: 403, data: { detail: PHONE_DOWNLOAD_MSG } };
+      return Promise.reject(err);
+    }
     try {
       const token = await storage.getItem('access_token');
       if (token) {
@@ -650,6 +659,9 @@ export const handleAPIError = (error) => {
     const detail = error.response.data?.detail || "";
 
     // "View as user" preview: the server refuses every change (27 Nov 2026)
+    if (status === 403 && typeof detail === 'string' && detail.startsWith('Downloads are not available')) {
+      return detail;
+    }
     if (status === 403 && typeof detail === 'string' && detail.startsWith('VIEW_ONLY')) {
       return 'This is a read-only preview ("View as user") — changes are not allowed.';
     }
@@ -1052,6 +1064,11 @@ export const securityAPI = {
   exportUsersAccess: async (usernames = null) => (await api.post('/security/users-access/export', { usernames }, {
     responseType: 'blob', timeout: 180000,
   })).data,
+  // Evidence of reviews (audit points 3 and 4, Dec 2026)
+  getAuditReviews: async () => (await api.get('/security/audit/reviews')).data,
+  addAuditReview: async (body) => (await api.post('/security/audit/reviews', body)).data,
+  getAccessReviews: async () => (await api.get('/security/access-reviews')).data,
+  addAccessReview: async (body) => (await api.post('/security/access-reviews', body)).data,
 };
 
 export const rpaAPI = {

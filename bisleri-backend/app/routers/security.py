@@ -41,6 +41,17 @@ ACTION_LABELS = {
     "inventory_mapping_changed": "Warehouse/store mapping changed",
     "login_failed": "Failed login",
     "login_blocked": "Login blocked (too many failed attempts)",
+    "user_auto_disabled": "User auto-disabled (inactive)",
+    "data_exported": "Data downloaded",
+    "download_blocked": "Download blocked (phone)",
+    "audit_reviewed": "Audit trail reviewed",
+    "access_review_recorded": "Access review recorded",
+    "alert_check_run": "Alert check run manually",
+    "manual_sync_run": "Manual data sync run",
+    "gate_pass_force_closed": "Gate pass force-closed",
+    "inventory_line_edited": "Inventory line edited",
+    "inventory_line_withdrawn": "Inventory line withdrawn",
+    "copacker_setup_changed": "Co-Packer setup changed",
     "settings_changed": "Security settings changed",
     "alert_dismissed": "Alert dismissed",
     "dormant_check": "Nightly alert check",
@@ -86,6 +97,7 @@ class SettingsIn(BaseModel):
     alert_email: bool = False
     alert_emails: str = ""
     exempt_users: str = ""
+    auto_disable: bool = False
     reason: Optional[str] = None
 
 
@@ -181,11 +193,14 @@ def dismiss_alert(alert_id: int, payload: DismissIn, request: Request, db: Sessi
 
 
 @router.post("/alerts/run-now")
-def run_check_now(db: Session = Depends(get_db), current_user: UsersMaster = Depends(get_current_user)):
+def run_check_now(request: Request, db: Session = Depends(get_db), current_user: UsersMaster = Depends(get_current_user)):
     """Same as the nightly job (no email from a manual run). Never disables anyone."""
     _admin(current_user)
     _ready(db)
-    return sec.run_dormant_check(db, send_email=False)
+    res = sec.run_dormant_check(db, send_email=False)
+    sec.audit_event(db, current_user.username, "alert_check_run", None,
+                    {"summary": ", ".join(f"{k}: {v}" for k, v in res.items())})
+    return res
 
 
 # ── Audit trail ──────────────────────────────────────────────────────────────
@@ -231,6 +246,29 @@ def _describe(a: AuditLog) -> str:
         return f"IT Admin {a.actor} previewing {a.target_user}'s pages (read-only)"
     if a.action == "login_failed":
         return d.get("why", "") + (f" ('{d['username_tried']}')" if d.get("username_tried") else "")
+    if a.action == "user_auto_disabled":
+        return f"not used for {d.get('days')} days (limit {d.get('limit')})"
+    if a.action in ("data_exported", "download_blocked"):
+        f = d.get("filters") or {}
+        parts = [d.get("what") or ""]
+        if d.get("rows") is not None:
+            parts.append(f"{d['rows']:,} row(s)")
+        if d.get("file"):
+            parts.append(d["file"])
+        if f:
+            parts.append("filters: " + ", ".join(f"{k}={v}" for k, v in f.items()))
+        parts.append(f"from a {d.get('device', 'computer')}")
+        if d.get("view_as_by"):
+            parts.append(f"(View as user by {d['view_as_by']})")
+        return " · ".join(p for p in parts if p)
+    if a.action == "audit_reviewed":
+        return f"period {d.get('from')} to {d.get('to')}, {d.get('entries', 0):,} entries"
+    if a.action == "access_review_recorded":
+        return (f"{d.get('label') or ''}: {d.get('users_reviewed', 0)} users reviewed, "
+                f"{d.get('accesses_removed', 0)} access(es) removed" + (f", file {d['file']}" if d.get("file") else "")).strip(": ")
+    if a.action in ("gate_pass_force_closed", "inventory_line_edited", "inventory_line_withdrawn",
+                    "copacker_setup_changed", "manual_sync_run", "alert_check_run"):
+        return d.get("summary", "")
     if a.action == "login_blocked":
         return f"locked for {d.get('minutes_left', '?')} more min" + (f" ('{d['username_tried']}')" if d.get("username_tried") else "")
     if a.action == "dormant_check":
@@ -272,6 +310,7 @@ def list_audit(
 
 @router.get("/audit/export")
 def export_audit(
+    request: Request,
     username: Optional[str] = Query(None, max_length=50),
     action: Optional[str] = Query(None, max_length=300),
     date_from: Optional[date] = Query(None),
@@ -282,6 +321,7 @@ def export_audit(
 ):
     _admin(current_user)
     _ready(db)
+    sec.block_phone_download(db, current_user, request, "Audit trail")
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill
     query = _audit_query(db, username, action, date_from, date_to, q) \
@@ -299,6 +339,7 @@ def export_audit(
     ws.freeze_panes = "A2"; ws.auto_filter.ref = ws.dimensions
     buf = io.BytesIO(); neutralize_formulas(wb); wb.save(buf); buf.seek(0)
     name = f"Audit_Trail{('_' + username) if username else ''}_{date.today().isoformat()}.xlsx"
+    sec.log_download(db, current_user, request, "Audit trail", dict(request.query_params), ws.max_row - 1, name)
     return StreamingResponse(buf, media_type=XLSX, headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
@@ -329,9 +370,10 @@ def _inventory_maps(db: Session):
 
 
 @router.post("/users-access/export")
-def export_users_access(payload: UsersExportIn, db: Session = Depends(get_db),
+def export_users_access(payload: UsersExportIn, request: Request, db: Session = Depends(get_db),
                         current_user: UsersMaster = Depends(get_current_user)):
     _admin(current_user)
+    sec.block_phone_download(db, current_user, request, "Users and access")
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill
     q = db.query(UsersMaster)
@@ -387,6 +429,7 @@ def export_users_access(payload: UsersExportIn, db: Session = Depends(get_db),
     buf = io.BytesIO(); neutralize_formulas(wb); wb.save(buf); buf.seek(0)
     tag = users[0].username if payload.usernames is not None and len(users) == 1 else "Users"
     name = f"{tag}_Access_{date.today().isoformat()}.xlsx"
+    sec.log_download(db, current_user, request, "Users and access", {"scope": "all users" if payload.usernames is None else f"{len(payload.usernames)} selected"}, len(users), name)
     return StreamingResponse(buf, media_type=XLSX, headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
@@ -395,6 +438,110 @@ def export_users_access(payload: UsersExportIn, db: Session = Depends(get_db),
 # preview token carries "va" = the admin; app.auth.get_current_user refuses
 # every change made with it (server-side, not just hidden buttons). It lasts
 # 30 minutes. Start and end are written to the audit trail.
+# ── Audit review records (audit point 3, Dec 2026) ────────────────────────────
+# A reviewer marks a period of the audit trail as reviewed. Stored as an audit_log row
+# ("Audit trail reviewed") - the evidence the auditor asks for. No database change.
+class AuditReviewIn(BaseModel):
+    period_from: date
+    period_to: date
+    notes: Optional[str] = None
+
+
+def _period_count(db: Session, d1: date, d2: date) -> int:
+    start = datetime.combine(d1, datetime.min.time(), IST)
+    end = datetime.combine(d2 + timedelta(days=1), datetime.min.time(), IST)
+    return db.query(AuditLog).filter(AuditLog.created_at >= start, AuditLog.created_at < end,
+                                     AuditLog.action != "audit_reviewed").count()
+
+
+@router.get("/audit/reviews")
+def list_audit_reviews(db: Session = Depends(get_db), current_user: UsersMaster = Depends(get_current_user)):
+    _admin(current_user)
+    _ready(db)
+    rows = db.query(AuditLog).filter(AuditLog.action == "audit_reviewed") \
+        .order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(100).all()
+    reviews = [{"id": a.id, "at": a.created_at.isoformat() if a.created_at else None, "by": a.actor,
+                "from": (a.details or {}).get("from"), "to": (a.details or {}).get("to"),
+                "entries": (a.details or {}).get("entries", 0), "notes": a.reason} for a in rows]
+    today = datetime.now(IST).date()
+    if reviews and reviews[0]["to"]:
+        start = date.fromisoformat(reviews[0]["to"]) + timedelta(days=1)
+    else:
+        first = db.query(AuditLog.created_at).order_by(AuditLog.created_at.asc()).first()
+        start = (first[0].astimezone(IST).date() if first and first[0] and first[0].tzinfo
+                 else (first[0].date() if first and first[0] else today))
+    start = min(start, today)
+    return {"reviews": reviews, "suggested_from": start.isoformat(), "suggested_to": today.isoformat(),
+            "not_reviewed_entries": _period_count(db, start, today)}
+
+
+@router.post("/audit/reviews")
+def add_audit_review(payload: AuditReviewIn, request: Request, db: Session = Depends(get_db),
+                     current_user: UsersMaster = Depends(get_current_user)):
+    _admin(current_user)
+    _ready(db)
+    if payload.period_from > payload.period_to:
+        raise HTTPException(status_code=400, detail="'From' date is after 'To' date")
+    if payload.period_to > datetime.now(IST).date():
+        raise HTTPException(status_code=400, detail="The period cannot end in the future")
+    notes = (payload.notes or "").strip()[:500] or None
+    n = _period_count(db, payload.period_from, payload.period_to)
+    sec.audit(db, current_user.username, "audit_reviewed", None,
+              {"from": payload.period_from.isoformat(), "to": payload.period_to.isoformat(), "entries": n},
+              notes, sec.client_ip(request))
+    db.commit()
+    return {"ok": True, "entries": n}
+
+
+# ── Access review records (audit point 4, Dec 2026) ───────────────────────────
+# Quarterly: export "Users and access", department heads mark keep / remove, IT removes
+# access in User Management, then the IT Admin records the review here (audit_log row).
+class AccessReviewIn(BaseModel):
+    label: str                      # e.g. "Q4 2026"
+    users_reviewed: int
+    accesses_removed: int = 0
+    file_name: Optional[str] = None
+    notes: Optional[str] = None
+
+
+@router.get("/access-reviews")
+def list_access_reviews(db: Session = Depends(get_db), current_user: UsersMaster = Depends(get_current_user)):
+    _admin(current_user)
+    _ready(db)
+    rows = db.query(AuditLog).filter(AuditLog.action == "access_review_recorded") \
+        .order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(100).all()
+    last = None
+    for a in db.query(AuditLog).filter(AuditLog.action == "data_exported") \
+            .order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(200).all():
+        d = a.details or {}
+        if d.get("what") == "Users and access" and (d.get("filters") or {}).get("scope") == "all users":
+            last = {"at": a.created_at.isoformat() if a.created_at else None, "by": a.actor,
+                    "rows": d.get("rows"), "file": d.get("file")}
+            break
+    return {"reviews": [{"id": a.id, "at": a.created_at.isoformat() if a.created_at else None, "by": a.actor,
+                         **{k: (a.details or {}).get(k) for k in ("label", "users_reviewed", "accesses_removed", "file")},
+                         "notes": a.reason} for a in rows],
+            "last_full_export": last}
+
+
+@router.post("/access-reviews")
+def add_access_review(payload: AccessReviewIn, request: Request, db: Session = Depends(get_db),
+                      current_user: UsersMaster = Depends(get_current_user)):
+    _admin(current_user)
+    _ready(db)
+    label = (payload.label or "").strip()[:50]
+    if not label:
+        raise HTTPException(status_code=400, detail="Give the review a name, e.g. Q4 2026")
+    if payload.users_reviewed < 1 or payload.accesses_removed < 0 or payload.accesses_removed > 100000:
+        raise HTTPException(status_code=400, detail="Users reviewed must be 1 or more, accesses removed 0 or more")
+    sec.audit(db, current_user.username, "access_review_recorded", None,
+              {"label": label, "users_reviewed": payload.users_reviewed, "accesses_removed": payload.accesses_removed,
+               "file": (payload.file_name or "").strip()[:200] or None},
+              (payload.notes or "").strip()[:500] or None, sec.client_ip(request))
+    db.commit()
+    return {"ok": True}
+
+
 @router.post("/view-as/end")
 def end_view_as(request: Request, db: Session = Depends(get_db),
                 current_user: UsersMaster = Depends(get_current_user)):

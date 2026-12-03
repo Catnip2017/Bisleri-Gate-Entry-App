@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app.schemas import UserCreate, UserResponse, LoginRequest, Token, PasswordReset
-from app.auth import make_token, create_access_token, get_password_hash, get_current_user, verify_password, is_legacy_hash, legacy_password_matches
+from app.auth import make_token, create_access_token, get_password_hash, get_current_user, verify_password, is_legacy_hash, legacy_password_matches, phone_session_claims
 from app.services.security import audit, audit_now, client_ip, password_ready
 from app.config import settings
 from app.utils.account_rules import password_error
@@ -121,7 +121,8 @@ def login(login_data: LoginRequest, request: Request, db: Session = Depends(get_
               {"why": "old password format" if change == "legacy" else "password does not meet the rule"}, ip=ip)
     db.commit()
 
-    return {"access_token": make_token(user, pwc=change), "token_type": "bearer",
+    exp, extra = phone_session_claims(request)      # shorter session on a mobile phone
+    return {"access_token": make_token(user, expires_delta=exp, pwc=change, **extra), "token_type": "bearer",
             "password_change_required": change}
 
 
@@ -172,7 +173,8 @@ def change_my_password(payload: ChangePassword, request: Request, db: Session = 
     audit(db, user.username, "password_changed", user.username,
           {"via": "Set a new password", **({"from_old_format": True} if was_legacy else {})}, ip=client_ip(request))
     db.commit()
-    return {"message": "Password changed", "access_token": make_token(user), "token_type": "bearer"}
+    exp, extra = phone_session_claims(request)
+    return {"message": "Password changed", "access_token": make_token(user, expires_delta=exp, **extra), "token_type": "bearer"}
 
 
 # ── Compulsory mobile number (25 Nov 2026) ────────────────────────────────────

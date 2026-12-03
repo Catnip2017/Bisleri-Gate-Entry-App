@@ -12,10 +12,11 @@
 #    RPA_DB_* environment variables (.env).
 import logging
 from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 import psycopg2
 import psycopg2.extras
 
+from app.services.security import block_phone_download, log_download
 from app.utils.excel_safe import neutralize_formulas
 from app.auth import get_current_user
 from app.utils.roles import normalize_roles
@@ -242,6 +243,7 @@ VPA_EXPORT_MAX = 100000
 
 @router.get("/vpa/export")
 def vpa_export(
+    request: Request,
     status: str = Query("all"),
     payment_from: str = Query(None),
     payment_to: str = Query(None),
@@ -254,6 +256,7 @@ def vpa_export(
     """VPA Download Report (26 Nov 2026, replaces the old Download CSV):
     .xlsx of ALL payments matching the filters (not just the rows loaded on
     screen), one row per payment with every invoice number in it."""
+    block_phone_download(None, current_user, request, "Vendor Payment Advice")
     import io
     from fastapi.responses import StreamingResponse
     from openpyxl import Workbook
@@ -307,6 +310,7 @@ def vpa_export(
         logger.exception("vpa_export failed")
         raise HTTPException(status_code=500, detail="Failed to build the Vendor Payment Advice report")
     fname = f"Vendor_Payment_Advice_{payment_from or 'all'}_to_{payment_to or 'all'}.xlsx"
+    log_download(None, current_user, request, "Vendor Payment Advice", dict(request.query_params), len(rows), None)
     return StreamingResponse(
         buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{fname}"'},
@@ -501,6 +505,7 @@ def msi_records(
 
 @router.get("/msi/export")
 def msi_export(
+    request: Request,
     status: str = Query("all"),
     date_from: str = Query(None), date_to: str = Query(None),
     sites: str = Query(None, max_length=2000), routes: str = Query(None, max_length=4000),
@@ -508,6 +513,7 @@ def msi_export(
     current_user: UsersMaster = Depends(get_current_user),
 ):
     """Excel of ALL invoices matching the filters (same as the screen)."""
+    block_phone_download(None, current_user, request, "Monthly Sales Invoice")
     import io
     from fastapi.responses import StreamingResponse
     from openpyxl import Workbook
@@ -551,6 +557,7 @@ def msi_export(
         logger.exception("msi_export failed")
         raise HTTPException(status_code=500, detail="Failed to build the Monthly Sales Invoice report")
     fname = f"Monthly_Sales_Invoice_{date_from or 'all'}_to_{date_to or 'all'}.xlsx"
+    log_download(None, current_user, request, "Monthly Sales Invoice", dict(request.query_params), len(rows), None)
     return StreamingResponse(
         buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{fname}"'},
@@ -701,12 +708,14 @@ def bsi_records(
 
 @router.get("/bsi/export")
 def bsi_export(
+    request: Request,
     status: str = Query("all"),
     date_from: str = Query(None), date_to: str = Query(None),
     customers: str = Query(None, max_length=4000), search: str = Query(None, max_length=200),
     current_user: UsersMaster = Depends(get_current_user),
 ):
     """Excel of ALL visible invoices matching the filters (same as the screen)."""
+    block_phone_download(None, current_user, request, "Blinkit Sales Invoice")
     import io
     from fastapi.responses import StreamingResponse
     from openpyxl import Workbook
@@ -751,6 +760,7 @@ def bsi_export(
         logger.exception("bsi_export failed")
         raise HTTPException(status_code=500, detail="Failed to build the Blinkit Sales Invoice report")
     fname = f"Blinkit_Sales_Invoice_{date_from or 'all'}_to_{date_to or 'all'}.xlsx"
+    log_download(None, current_user, request, "Blinkit Sales Invoice", dict(request.query_params), len(rows), None)
     return StreamingResponse(
         buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{fname}"'},
