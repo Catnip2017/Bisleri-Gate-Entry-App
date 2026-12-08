@@ -7,17 +7,24 @@ force close, guard location scoping, NO_GP_LOCATION, access control.
 """
 from datetime import date, timedelta
 
+from app.routers import gate_pass as gate_pass_module
 from tests.conftest import create_pass, dispatch, get_line_ids, gp_payload, release
 
 
 # ═════════════════════ Numbering ═════════════════════════════════════════════
+def _no(pass_type, n, loc="HO"):
+    """Expected number in the current format {TYPE}-{LOC}-{FY}-{NNNNNN}
+    (e.g. NR-HO-2026-27-000001). Updated 7 Dec 2026 from the old NRHO1 form."""
+    return f"{pass_type}-{loc}-{gate_pass_module._current_fy_label()}-{n:06d}"
+
+
 def test_numbers_increment_per_location_and_type(client, users):
     first = create_pass(client, users, "NR")
     second = create_pass(client, users, "NR")
     r_pass = create_pass(client, users, "R")
-    assert first["gate_pass_no"] == "NRHO1"
-    assert second["gate_pass_no"] == "NRHO2"
-    assert r_pass["gate_pass_no"] == "RHO1"  # R series independent of NR
+    assert first["gate_pass_no"] == _no("NR", 1)
+    assert second["gate_pass_no"] == _no("NR", 2)
+    assert r_pass["gate_pass_no"] == _no("R", 1)  # R series independent of NR
 
 
 def test_cancelled_number_is_never_reused(client, users):
@@ -25,8 +32,8 @@ def test_cancelled_number_is_never_reused(client, users):
     client.post(f"/gate-pass/{first['id']}/cancel",
                 json={"cancel_reason_id": 2, "cancel_remarks": "dup"})
     replacement = create_pass(client, users, "NR")
-    assert first["gate_pass_no"] == "NRHO1"
-    assert replacement["gate_pass_no"] == "NRHO2"  # 1 stays spent forever
+    assert first["gate_pass_no"] == _no("NR", 1)
+    assert replacement["gate_pass_no"] == _no("NR", 2)  # 1 stays spent forever
 
 
 # ═════════════════════ Create validation ═════════════════════════════════════
@@ -157,7 +164,7 @@ def test_cancel_requires_valid_reason(client, users):
 # ═════════════════════ R lifecycle: partial returns ══════════════════════════
 def test_partial_then_full_inward(client, users):
     gp = create_pass(client, users, "R", lines=[
-        {"description": "Dell Laptop", "quantity": 5, "uom": "NOS"}])
+        {"item_type": "Item", "item_id": 1, "description": "Dell Laptop", "quantity": 5, "uom": "NOS"}])
     release(client, users, gp["id"])
     dispatch(client, users, gp["id"])
     line_id = list(get_line_ids(client, users, gp["id"]).values())[0]
@@ -177,7 +184,7 @@ def test_partial_then_full_inward(client, users):
 
 def test_over_receipt_rejected(client, users):
     gp = create_pass(client, users, "R", lines=[
-        {"description": "Dell Laptop", "quantity": 2, "uom": "NOS"}])
+        {"item_type": "Item", "item_id": 1, "description": "Dell Laptop", "quantity": 2, "uom": "NOS"}])
     release(client, users, gp["id"])
     dispatch(client, users, gp["id"])
     line_id = list(get_line_ids(client, users, gp["id"]).values())[0]

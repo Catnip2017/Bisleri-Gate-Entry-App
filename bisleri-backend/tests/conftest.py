@@ -34,6 +34,7 @@ from app.models.gate_pass import (  # noqa: E402
     GatePassCancelReason,
     GatePassCustomer,
     GatePassDepartment,
+    GatePassItem,
     GatePassLocation,
     GatePassVendor,
 )
@@ -94,6 +95,10 @@ def client(users):
                          city="Pune", post_code="411001", phone_no="9920988106",
                          contact="S. Rao"),
         GatePassAsset(asset_code="FA-LAP-001", asset_name="Dell Laptop", fa_class_code="COMP"),
+        # Item lines must now be picked from the Item lookup (item_id), so the
+        # default payload points at this seeded Item (updated 7 Dec 2026).
+        GatePassItem(item_id=1, item_code="ITM-LAP", item_name="Dell Laptop",
+                     source="FABRIC", is_active=True),
         GatePassCancelReason(id=1, reason_text="Wrong party selected", sort_order=1),
         GatePassCancelReason(id=2, reason_text="Duplicate pass", sort_order=2),
         # Real master values (department table replaced the hardcoded list,
@@ -141,7 +146,8 @@ def gp_payload(pass_type="NR", **overrides):
         "department": "IT",
         "mode_of_transport": "Hand Delivery",
         "lines": [
-            {"description": "Dell Laptop", "quantity": 2, "uom": "NOS"},
+            {"item_type": "Item", "item_id": 1, "description": "Dell Laptop",
+             "quantity": 2, "uom": "NOS"},
         ],
     }
     if pass_type == "R":

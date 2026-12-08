@@ -4,7 +4,7 @@
 #   4 "Record access review"
 #   5 phones: no downloads, 30-minute idle / 2-hour sessions
 import io
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi import FastAPI
@@ -167,7 +167,9 @@ def test_mark_audit_trail_as_reviewed(env):
     db.commit()
     g = a.get("/security/audit/reviews").json()
     assert g["reviews"] == [] and g["not_reviewed_entries"] >= 1
-    today = datetime.now().date()
+    # The server works in India time (IST); use the same 'today' so the test
+    # does not fail between 18:30 and 24:00 UTC (fixed 7 Dec 2026).
+    today = datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
     assert a.post("/security/audit/reviews", json={"period_from": today.isoformat(), "period_to": (today - timedelta(days=1)).isoformat()}).status_code == 400
     assert a.post("/security/audit/reviews", json={"period_from": today.isoformat(), "period_to": (today + timedelta(days=1)).isoformat()}).status_code == 400
     r = a.post("/security/audit/reviews", json={"period_from": (today - timedelta(days=30)).isoformat(),

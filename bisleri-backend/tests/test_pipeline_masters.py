@@ -43,24 +43,45 @@ def test_fa_line_without_code_rejected(client, users):
     assert "must reference an Asset No." in r.json()["detail"]
 
 
-def test_item_line_creates_and_reuses_master_row(client, users):
-    gp = create_pass(client, users, "NR", lines=[
+def test_item_line_must_come_from_lookup(client, users):
+    """Item lines must reference an Item from the lookup (item_id). Typing a
+    description alone is refused (behaviour changed from auto-creating an Item
+    by name; test updated 7 Dec 2026)."""
+    client.login(users["initiator"])
+    r = client.post("/gate-pass", json=gp_payload("NR", lines=[
         {"item_type": "Item", "description": "Courier envelope with samples",
-         "quantity": 2, "uom": "NOS"}])
+         "quantity": 2, "uom": "NOS"}]))
+    assert r.status_code == 400
+    assert "select an Item from the lookup" in r.json()["detail"]
+
+    # Unknown item_id is refused too.
+    r = client.post("/gate-pass", json=gp_payload("NR", lines=[
+        {"item_type": "Item", "item_id": 99999, "description": "x",
+         "quantity": 1, "uom": "NOS"}]))
+    assert r.status_code == 400
+    assert "unknown or inactive Item" in r.json()["detail"]
+
+
+def test_add_item_from_lookup_dedupes_by_name_and_is_usable(client, users):
+    """'+ Add new item' creates a MANUAL item once (case-insensitive name
+    match), and a pass line can then use it."""
+    client.login(users["initiator"])
+    a = client.post("/gate-pass/items", json={"item_name": "Courier envelope with samples"})
+    assert a.status_code == 201, a.text
+    b = client.post("/gate-pass/items", json={"item_name": "courier ENVELOPE with samples"})
+    assert b.status_code == 201
+    assert a.json()["item_id"] == b.json()["item_id"]
+
+    found = client.get("/gate-pass/items?q=courier").json()
+    assert [x["item_id"] for x in found] == [a.json()["item_id"]]
+
+    gp = create_pass(client, users, "NR", lines=[
+        {"item_type": "Item", "item_id": a.json()["item_id"],
+         "description": "Courier envelope with samples", "quantity": 2, "uom": "NOS"}])
     client.login(users["initiator"])
     line = client.get(f"/gate-pass/{gp['id']}").json()["lines"][0]
-    assert line["asset_code"] is None
-    assert line["fa_class_code"] is None
-    assert line["item_id"] is not None
-    assert line["description"] == "Courier envelope with samples"
-
-    # Same name (any case) on a second pass reuses the same item_id.
-    gp2 = create_pass(client, users, "NR", lines=[
-        {"item_type": "Item", "description": "courier envelope with samples",
-         "quantity": 1, "uom": "NOS"}])
-    client.login(users["initiator"])
-    line2 = client.get(f"/gate-pass/{gp2['id']}").json()["lines"][0]
-    assert line2["item_id"] == line["item_id"]
+    assert line["item_id"] == a.json()["item_id"]
+    assert line["asset_code"] is None and line["fa_class_code"] is None
 
 
 def test_item_line_with_asset_code_rejected(client, users):
