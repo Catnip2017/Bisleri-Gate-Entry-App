@@ -1,9 +1,9 @@
 -- ============================================================
 --  BISLERI GATE ENTRY APP -- main database schema
 --  Database name: bisleri_ecosystem  (the app's primary DB, DB_NAME in .env)
---  PostgreSQL >= 14        Alembic revision: e6a1c4d9b7f3 (head)
+--  PostgreSQL >= 14        Alembic revision: f7b2d9c4a1e8 (head)
 --
---  Generated 2026-11-05 (Blinkit Inventory section updated 30 Nov 2026 to Alembic e6a1c4d9b7f3) from the consolidate-branch SQLAlchemy models
+--  Generated 2026-11-05 (Blinkit Inventory section updated 30 Nov 2026 to Alembic e6a1c4d9b7f3; location_master site_type / warehouse_type added 8 Dec 2026, Alembic f7b2d9c4a1e8) from the consolidate-branch SQLAlchemy models
 --  (app/models/*) plus the 42 performance indexes that exist on the live database
 --  (idx_* -- these are not defined in the models). Column-for-column
 --  identical to the live bisleri_ecosystem database except one drift:
@@ -777,7 +777,9 @@ CREATE TABLE public.location_master (
     warehouse_code character varying(50) NOT NULL,
     warehouse_name character varying(255),
     site_code character varying(50),
-    warehouse_id character varying(50)
+    warehouse_id character varying(50),
+    site_type character varying(50),
+    warehouse_type character varying(50)
 );
 
 
@@ -2048,4 +2050,4 @@ CREATE INDEX ix_inventory_viewer_stores_store_code ON public.inventory_viewer_st
 --
 -- Alembic version stamp (head)
 --
-INSERT INTO public.alembic_version (version_num) VALUES ('e6a1c4d9b7f3');
+INSERT INTO public.alembic_version (version_num) VALUES ('f7b2d9c4a1e8');

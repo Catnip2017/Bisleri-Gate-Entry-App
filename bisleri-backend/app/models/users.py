@@ -10,6 +10,8 @@ class LocationMaster(Base):
     warehouse_name = Column(String(255))
     site_code = Column(String(50))
     warehouse_id = Column(String(50))
+    site_type = Column(String(50))        # Depo / Plant ... (Warehouse Master Excel 'Site Type', 8 Dec 2026)
+    warehouse_type = Column(String(50))   # Warehouse Master Excel 'Warehouse type' (8 Dec 2026)
 
 class UsersMaster(Base):
     __tablename__ = "users_master"

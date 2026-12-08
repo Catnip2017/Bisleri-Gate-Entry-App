@@ -1,6 +1,8 @@
 """
 Load the Blinkit Inventory Portal masters into bisleri_ecosystem (26 Nov 2026).
 
+  --warehouses Bisleri_Warehouse_Master.xlsx -> location_master (8 Dec 2026: adds the new
+                                    site_type and warehouse_type columns; see below)
   --items  FG_Item_Master.xlsx   -> item_master (upsert on item_number)
   --stores Blinkit_Stores.xlsx   -> blinkit_store_master (upsert on store_code)
   --mapping Warehouse_Store_Mapping.xlsx -> warehouse_store_mapping (which BIPL
@@ -12,6 +14,14 @@ in location_master and every store code in the store master. Safe to run again:
 existing rows are updated, nothing is deleted. Use --dry-run to only check the
 files and print what would happen.
 
+Warehouse Excel columns (first sheet, row 1 = headers; either the database names or the client's
+  Excel names work): warehouse_code | warehouse_name | site_code | site_type | warehouse_type
+  (client names: Warehouse | Name | Site | Site Type | Warehouse type). warehouse_id is never touched.
+  Needs the migration f7b2d9c4a1e8 (alembic upgrade head). Existing warehouses keep their name and
+  site_code (gate entry and gate pass use them); only site_type / warehouse_type are filled in and a
+  blank in the Excel never wipes a value. New warehouses are added in full. Nothing is deleted.
+  Add --overwrite-names to also take name and site_code from the Excel (the differences are always
+  printed first).
 Item Excel columns (first sheet, row 1 = headers, as in FG_Item_Master.xlsx):
   Item number | Product name | Search name | Product type | Product subtype |
   Product service type | Product dimension groups | Product lifecycle state |
@@ -57,6 +67,16 @@ MAPPING_COLUMNS = {
     "biplwarehousecode": ("warehouse_code", 50),
     "storecode": ("store_code", 50),
     "blinkitstorecode": ("store_code", 50),
+}
+WAREHOUSE_COLUMNS = {
+    "warehousecode": ("warehouse_code", 50),
+    "warehouse": ("warehouse_code", 50),
+    "warehousename": ("warehouse_name", 255),
+    "name": ("warehouse_name", 255),
+    "sitecode": ("site_code", 50),
+    "site": ("site_code", 50),
+    "sitetype": ("site_type", 50),
+    "warehousetype": ("warehouse_type", 50),
 }
 STORE_COLUMNS = {
     "storecode": ("store_code", 50),
@@ -159,6 +179,38 @@ def upsert(cur, table, key, recs, cols):
     return new, len(recs) - new
 
 
+def upsert_warehouses(cur, recs, overwrite_names):
+    """location_master upsert. Returns (added, updated, differences) where differences lists the
+    existing warehouses whose name / site_code differ from the Excel."""
+    from psycopg2.extras import execute_values
+    cur.execute("SELECT warehouse_code, warehouse_name, site_code FROM location_master")
+    existing = {r[0]: (r[1], r[2]) for r in cur.fetchall()}
+    diffs = []
+    for r in recs:
+        old = existing.get(r["warehouse_code"])
+        if old:
+            for label, o, n in (("name", old[0], r.get("warehouse_name")), ("site_code", old[1], r.get("site_code"))):
+                if n and (o or "") != n:
+                    diffs.append(f"{r['warehouse_code']}: {label} is '{o or ''}' in the database, '{n}' in the Excel")
+    if overwrite_names:
+        name_sql = "COALESCE(EXCLUDED.warehouse_name, location_master.warehouse_name)"
+        site_sql = "COALESCE(EXCLUDED.site_code, location_master.site_code)"
+    else:
+        name_sql = "COALESCE(NULLIF(location_master.warehouse_name, ''), EXCLUDED.warehouse_name)"
+        site_sql = "COALESCE(NULLIF(location_master.site_code, ''), EXCLUDED.site_code)"
+    cols = ["warehouse_code", "warehouse_name", "site_code", "site_type", "warehouse_type"]
+    execute_values(
+        cur,
+        f"INSERT INTO location_master ({', '.join(cols)}) VALUES %s "
+        f"ON CONFLICT (warehouse_code) DO UPDATE SET warehouse_name = {name_sql}, site_code = {site_sql}, "
+        "site_type = COALESCE(EXCLUDED.site_type, location_master.site_type), "
+        "warehouse_type = COALESCE(EXCLUDED.warehouse_type, location_master.warehouse_type)",
+        [tuple(r.get(c) for c in cols) for r in recs],
+    )
+    new = sum(1 for r in recs if r["warehouse_code"] not in existing)
+    return new, len(recs) - new, diffs
+
+
 def stores_template(path):
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill
@@ -173,6 +225,9 @@ def stores_template(path):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--warehouses", help="Bisleri warehouse master Excel (location_master)")
+    ap.add_argument("--overwrite-names", action="store_true",
+                    help="with --warehouses: also replace warehouse name and site_code of existing warehouses")
     ap.add_argument("--items", help="FG_Item_Master.xlsx")
     ap.add_argument("--stores", help="Blinkit stores Excel (Store Code, Store Name)")
     ap.add_argument("--mapping", help="Warehouse and store mapping Excel (Warehouse Code, Store Code)")
@@ -182,8 +237,18 @@ def main():
     if args.stores_template:
         stores_template(args.stores_template)
         return
-    if not args.items and not args.stores and not args.mapping:
-        ap.error("give --items, --stores and/or --mapping")
+    if not args.warehouses and not args.items and not args.stores and not args.mapping:
+        ap.error("give --warehouses, --items, --stores and/or --mapping")
+
+    wh_job = None
+    if args.warehouses:
+        recs, probs, cols = read_sheet(args.warehouses, WAREHOUSE_COLUMNS, "warehouse_code")
+        wh_job = (recs, probs, cols)
+        print(f"{os.path.basename(args.warehouses)}: {len(recs)} row(s) for location_master (columns: {', '.join(cols)})")
+        for p in probs[:50]:
+            print(f"  ! {p}")
+        if len(probs) > 50:
+            print(f"  ... and {len(probs) - 50} more")
 
     jobs = []
     if args.items:
@@ -221,6 +286,20 @@ def main():
             cur.execute("SELECT to_regclass('public.blinkit_store_master') IS NOT NULL")
             if not cur.fetchone()[0]:
                 raise SystemExit("blinkit_store_master does not exist — run 'alembic upgrade head' first.")
+            if wh_job and wh_job[0]:
+                cur.execute("SELECT COUNT(*) FROM information_schema.columns WHERE table_name = 'location_master' "
+                            "AND column_name IN ('site_type', 'warehouse_type')")
+                if cur.fetchone()[0] != 2:
+                    raise SystemExit("location_master has no site_type / warehouse_type yet - run 'alembic upgrade head' first.")
+                new, upd, diffs = upsert_warehouses(cur, wh_job[0], args.overwrite_names)
+                print(f"location_master: {new} added, {upd} already there (site_type / warehouse_type filled in).")
+                if diffs:
+                    state = "REPLACED" if args.overwrite_names else "left as they are in the database"
+                    print(f"  {len(diffs)} name / site_code difference(s), {state}:")
+                    for d in diffs[:30]:
+                        print(f"    - {d}")
+                    if len(diffs) > 30:
+                        print(f"    ... and {len(diffs) - 30} more")
             for table, key, recs, _, cols, _ in jobs:
                 if not recs:
                     continue
