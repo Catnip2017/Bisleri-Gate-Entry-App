@@ -1,9 +1,14 @@
 # app/ecosystem_sync/one_time_master_sync.py
 #
-# Standalone script — run manually once to copy users_master and
-# location_master from Bisleri_01 into bisleri_ecosystem. NOT wired into the
-# scheduler (see app/main.py / incremental_sync.py for the recurring job) —
-# these two tables get an exact copy, no ongoing updates after that.
+# Standalone script — run manually once to copy users_master from Bisleri_01
+# into bisleri_ecosystem. NOT wired into the scheduler (see app/main.py /
+# incremental_sync.py for the recurring job) — no ongoing updates after that.
+#
+# location_master is NO LONGER copied here (8 Dec 2026): bisleri_ecosystem owns
+# the warehouse master now (new site_type / warehouse_type columns), loaded from
+# the Bisleri Warehouse Master Excel with scripts/load_inventory_masters.py
+# --warehouses. Load it BEFORE running this script: users_master has a foreign
+# key to location_master, so a user whose warehouse_code is missing there fails.
 #
 # Safe to re-run if something goes wrong partway (full upsert, not append),
 # even though it's only meant to be invoked once in practice.
@@ -17,8 +22,6 @@ from app.ecosystem_sync.upsert import upsert_rows
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
 
-LOCATION_MASTER_COLUMNS = ["warehouse_code", "warehouse_name", "site_code", "warehouse_id"]
-
 # Source columns, in the exact order the SELECT below returns them.
 USERS_MASTER_SOURCE_COLUMNS = [
     "username", "first_name", "last_name", "role", "warehouse_code",
@@ -30,14 +33,6 @@ USERS_MASTER_SOURCE_COLUMNS = [
 USERS_MASTER_TARGET_COLUMNS = USERS_MASTER_SOURCE_COLUMNS + [
     "copacker_location", "department", "gate_pass_location", "is_active",
 ]
-
-
-def sync_location_master(source_conn, target_conn):
-    with source_conn.cursor() as cur:
-        cur.execute(f"SELECT {', '.join(LOCATION_MASTER_COLUMNS)} FROM location_master")
-        rows = cur.fetchall()
-    inserted, updated = upsert_rows(target_conn, "location_master", LOCATION_MASTER_COLUMNS, "warehouse_code", rows)
-    logger.info("location_master: +%d inserted, ~%d updated", inserted, updated)
 
 
 def sync_users_master(source_conn, target_conn):
@@ -55,14 +50,13 @@ def main():
     source_conn = get_source_connection()
     target_conn = get_target_connection()
     try:
-        # location_master first — users_master has a foreign key to it.
-        sync_location_master(source_conn, target_conn)
+        # location_master is loaded from the Excel (see the top of this file), not copied.
         sync_users_master(source_conn, target_conn)
         target_conn.commit()
-        logger.info("One-time master data sync complete.")
+        logger.info("One-time users_master sync complete.")
     except Exception:
         target_conn.rollback()
-        logger.exception("One-time master data sync failed — rolled back, nothing partially applied.")
+        logger.exception("One-time users_master sync failed — rolled back, nothing partially applied.")
         raise
     finally:
         source_conn.close()

@@ -180,18 +180,23 @@ def upsert(cur, table, key, recs, cols):
 
 
 def upsert_warehouses(cur, recs, overwrite_names):
-    """location_master upsert. Returns (added, updated, differences) where differences lists the
-    existing warehouses whose name / site_code differ from the Excel."""
+    """location_master upsert. Returns (added, updated, differences, filled): differences are tuples
+    (warehouse_code, field, database value, Excel value) for existing warehouses whose name / site_code
+    differ from the Excel; filled counts existing warehouses whose BLANK name / site_code was filled
+    from the Excel (a blank is never kept over a real value)."""
     from psycopg2.extras import execute_values
     cur.execute("SELECT warehouse_code, warehouse_name, site_code FROM location_master")
     existing = {r[0]: (r[1], r[2]) for r in cur.fetchall()}
-    diffs = []
+    diffs, filled = [], 0
     for r in recs:
         old = existing.get(r["warehouse_code"])
         if old:
             for label, o, n in (("name", old[0], r.get("warehouse_name")), ("site_code", old[1], r.get("site_code"))):
                 if n and (o or "") != n:
-                    diffs.append(f"{r['warehouse_code']}: {label} is '{o or ''}' in the database, '{n}' in the Excel")
+                    if o or overwrite_names:
+                        diffs.append((r["warehouse_code"], label, o or "", n))
+                    else:
+                        filled += 1
     if overwrite_names:
         name_sql = "COALESCE(EXCLUDED.warehouse_name, location_master.warehouse_name)"
         site_sql = "COALESCE(EXCLUDED.site_code, location_master.site_code)"
@@ -208,7 +213,7 @@ def upsert_warehouses(cur, recs, overwrite_names):
         [tuple(r.get(c) for c in cols) for r in recs],
     )
     new = sum(1 for r in recs if r["warehouse_code"] not in existing)
-    return new, len(recs) - new, diffs
+    return new, len(recs) - new, diffs, filled
 
 
 def stores_template(path):
@@ -291,15 +296,21 @@ def main():
                             "AND column_name IN ('site_type', 'warehouse_type')")
                 if cur.fetchone()[0] != 2:
                     raise SystemExit("location_master has no site_type / warehouse_type yet - run 'alembic upgrade head' first.")
-                new, upd, diffs = upsert_warehouses(cur, wh_job[0], args.overwrite_names)
+                new, upd, diffs, filled = upsert_warehouses(cur, wh_job[0], args.overwrite_names)
                 print(f"location_master: {new} added, {upd} already there (site_type / warehouse_type filled in).")
+                if filled:
+                    print(f"  {filled} blank name / site_code in the database filled from the Excel.")
                 if diffs:
                     state = "REPLACED" if args.overwrite_names else "left as they are in the database"
-                    print(f"  {len(diffs)} name / site_code difference(s), {state}:")
-                    for d in diffs[:30]:
-                        print(f"    - {d}")
-                    if len(diffs) > 30:
-                        print(f"    ... and {len(diffs) - 30} more")
+                    by_field = {f: sum(1 for d in diffs if d[1] == f) for f in ("name", "site_code")}
+                    print(f"  {len(diffs)} difference(s) ({by_field['name']} name, {by_field['site_code']} site_code), {state}.")
+                    import csv
+                    report = os.path.join(os.getcwd(), "location_master_differences.csv")
+                    with open(report, "w", newline="", encoding="utf-8-sig") as fh:
+                        w = csv.writer(fh)
+                        w.writerow(["warehouse_code", "field", "database_value", "excel_value"])
+                        w.writerows(diffs)
+                    print(f"  Full list written to {report}")
             for table, key, recs, _, cols, _ in jobs:
                 if not recs:
                     continue

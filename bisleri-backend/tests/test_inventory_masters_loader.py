@@ -135,9 +135,9 @@ def test_loader_never_wipes_existing_names_and_fills_the_new_columns():
     ]
     conn = _conn()
     with conn.cursor() as cur:
-        new, upd, diffs = lm.upsert_warehouses(cur, recs, overwrite_names=False)
-        assert (new, upd) == (2, 2)
-        assert any("WH1" in d and "name" in d for d in diffs) and any("WH1" in d and "site_code" in d for d in diffs)
+        new, upd, diffs, filled = lm.upsert_warehouses(cur, recs, overwrite_names=False)
+        assert (new, upd) == (2, 2) and filled == 0
+        assert ("WH1", "name", "Mumbai DC", "RENAMED IN EXCEL") in diffs and ("WH1", "site_code", "MUM", "XXX") in diffs
         cur.execute("SELECT warehouse_code, warehouse_name, site_code, site_type, warehouse_type FROM location_master ORDER BY 1")
         got = {r[0]: r[1:] for r in cur.fetchall()}
         assert got["WH1"] == ("Mumbai DC", "MUM", "Depo", "Own")          # name / site kept, new columns filled
@@ -146,6 +146,14 @@ def test_loader_never_wipes_existing_names_and_fills_the_new_columns():
         assert got["SBD-AQUA"] == ("AQUAPURE", "SBD", "Plant", None)
         # a second run changes nothing
         assert lm.upsert_warehouses(cur, recs, overwrite_names=False)[:2] == (0, 4)
+        # a blank name in the database is filled from the Excel, and counted as filled (not as a difference)
+        cur.execute("UPDATE location_master SET warehouse_name = '' WHERE warehouse_code = 'WH2'")
+        _, _, d2, f2 = lm.upsert_warehouses(cur, [{"warehouse_code": "WH2", "warehouse_name": "Delhi DC (Excel)", "site_code": "DEL",
+                                                   "site_type": None, "warehouse_type": None}], overwrite_names=False)
+        assert f2 == 1 and d2 == []
+        cur.execute("SELECT warehouse_name FROM location_master WHERE warehouse_code = 'WH2'")
+        assert cur.fetchone()[0] == "Delhi DC (Excel)"
+        cur.execute("UPDATE location_master SET warehouse_name = 'Delhi DC' WHERE warehouse_code = 'WH2'")
         # explicit overwrite takes the Excel's name and site code, but still never blanks
         lm.upsert_warehouses(cur, recs, overwrite_names=True)
         cur.execute("SELECT warehouse_name, site_code FROM location_master WHERE warehouse_code = 'WH1'")
