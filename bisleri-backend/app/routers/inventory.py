@@ -334,9 +334,9 @@ def submit_batch(payload: BatchIn, db: Session = Depends(get_db),
 # ── Excel template + upload check ─────────────────────────────────────────────
 # SKU is picked / typed by NAME only (8 Dec 2026); the item number is never shown. Older files that still
 # carry a "SKU Code" column are read as before.
-TEMPLATE_HEADERS = ["Date (DD/MM/YYYY)", "Blinkit Store Code", "BIPL Warehouse Code", "SKU Name",
+TEMPLATE_HEADERS = ["Date (DD/MM/YYYY)", "BIPL Warehouse Code", "Blinkit Store Code", "SKU Name",
                     "Quantity (cases)", "Batch (optional)", "Manufacturing Date (optional)"]
-# the dropdown template is read by header name, so its warehouse-first order is fine
+# both templates use the same column order (the upload reads columns by header name, so older files still work)
 TEMPLATE_HEADERS_GUIDED = ["Date (DD/MM/YYYY)", "BIPL Warehouse Code", "Blinkit Store Code", "SKU Name",
                            "Quantity (cases)", "Batch (optional)", "Manufacturing Date (optional)"]
 
@@ -351,8 +351,7 @@ def download_template(request: Request, db: Session = Depends(get_db), current_u
     scope = user_scope(db, current_user)
     if scope["kind"] not in ("operator", "admin"):      # IT Admin: try the page / check a file (nothing is saved)
         raise HTTPException(status_code=403, detail="Only Bisleri Inventory Operators can upload inventory")
-    mapped_wh = {w for (w, _) in scope["pairs"]}
-    wh = _wh_names(db, mapped_wh)                       # only warehouses with a store mapped can take stock
+    wh = _wh_names(db, scope["warehouses"])             # every warehouse (a store must be mapped to it to take stock)
     stores = _store_names(db, {s for (_, s) in scope["pairs"]})
     custs = sorted(stores)
     wb = Workbook()
@@ -362,7 +361,7 @@ def download_template(request: Request, db: Session = Depends(get_db), current_u
     for c in ws[1]:
         c.font = Font(bold=True, color="FFFFFF")
         c.fill = PatternFill("solid", fgColor="0F6B46")
-    for i, w in enumerate([18, 16, 20, 40, 16, 18, 26], start=1):
+    for i, w in enumerate([18, 20, 16, 40, 16, 18, 26], start=1):
         ws.column_dimensions[chr(64 + i)].width = w
     lists = wb.create_sheet("Lists")
     lists.append(["Blinkit store codes", "Warehouses", "Warehouse name", "Store name"])
@@ -372,15 +371,15 @@ def download_template(request: Request, db: Session = Depends(get_db), current_u
                       codes[i] if i < len(codes) else None,
                       wh[codes[i]] if i < len(codes) else None,
                       stores[custs[i]] if i < len(custs) else None])
-    if custs:
-        dv = DataValidation(type="list", formula1=f"=Lists!$A$2:$A${len(custs) + 1}", allow_blank=False)
-        ws.add_data_validation(dv); dv.add("B2:B5001")
     if wh:
         dv2 = DataValidation(type="list", formula1=f"=Lists!$B$2:$B${len(wh) + 1}", allow_blank=False)
-        ws.add_data_validation(dv2); dv2.add("C2:C5001")
+        ws.add_data_validation(dv2); dv2.add("B2:B5001")
+    if custs:
+        dv = DataValidation(type="list", formula1=f"=Lists!$A$2:$A${len(custs) + 1}", allow_blank=False)
+        ws.add_data_validation(dv); dv.add("C2:C5001")
     notes = wb.create_sheet("How to fill")
     for line in [
-        "One row per stock line. Required: Date, Blinkit Store Code, BIPL Warehouse Code, SKU Name, Quantity.",
+        "One row per stock line. Required: Date, BIPL Warehouse Code, Blinkit Store Code, SKU Name, Quantity.",
         "Date must be today or a future date (DD/MM/YYYY). Past dates are rejected.",
         "Quantity is in whole cases (1 or more). Batch and Manufacturing Date are optional.",
         "Each store must be one that is mapped to the warehouse on the same row (see the Lists sheet of the dropdown template). The warehouse name is filled in automatically.",
@@ -413,9 +412,9 @@ def download_guided_template(request: Request, db: Session = Depends(get_db), cu
     pairs = sorted(scope["pairs"])                      # (warehouse, store), grouped by warehouse
     if not pairs:
         raise HTTPException(status_code=400, detail="No Blinkit stores are mapped to your warehouses yet — ask IT Admin to map them")
-    wh_codes = sorted({w for (w, _) in pairs})
+    wh = _wh_names(db, scope["warehouses"])             # every warehouse; the store list follows the mapping
+    wh_codes = sorted(wh)
     store_codes = sorted({s for (_, s) in pairs})
-    wh = _wh_names(db, wh_codes)
     stores = _store_names(db, store_codes)
     skus = _catalog(db).products()                      # one entry per product name, no item numbers
     today = _today()
@@ -447,7 +446,8 @@ def download_guided_template(request: Request, db: Session = Depends(get_db), cu
     for i, p in enumerate(skus):
         lists.cell(row=2 + i, column=5, value=p["name"])
     for i, c in enumerate(wh_codes):
-        lists.cell(row=2 + i, column=8, value=c)
+        # the picked value is "CODE | NAME", so typing part of the warehouse name also finds it
+        lists.cell(row=2 + i, column=8, value=f"{c} | {wh.get(c)}" if wh.get(c) else c)
         lists.cell(row=2 + i, column=9, value=wh.get(c) or "")
     for i, c in enumerate(store_codes):
         lists.cell(row=2 + i, column=11, value=c)
@@ -466,7 +466,8 @@ def download_guided_template(request: Request, db: Session = Depends(get_db), cu
                           errorTitle="Pick a warehouse", error="Choose one of your warehouses from the list."), f"B2:B{last}")
     add_dv(DataValidation(
         type="list", allow_blank=False,
-        formula1=f"=OFFSET(Lists!$C$1,MATCH($B2,Lists!$B$2:$B${nP + 1},0),0,COUNTIF(Lists!$B$2:$B${nP + 1},$B2),1)",
+        formula1=(f'=OFFSET(Lists!$C$1,MATCH(IFERROR(LEFT($B2,FIND(" | ",$B2)-1),$B2),Lists!$B$2:$B${nP + 1},0),0,'
+                  f'COUNTIF(Lists!$B$2:$B${nP + 1},IFERROR(LEFT($B2,FIND(" | ",$B2)-1),$B2)),1)'),
         errorTitle="Pick a store", error="Pick the warehouse first, then a store served by that warehouse."), f"C2:C{last}")
     add_dv(DataValidation(type="list", formula1=f"=Lists!$E$2:$E${nS + 1}", allow_blank=False,
                           errorTitle="Pick a SKU", error="Choose a SKU name from the list (type part of the name to find it)."), f"D2:D{last}")
@@ -484,10 +485,10 @@ def download_guided_template(request: Request, db: Session = Depends(get_db), cu
     for line in [
         "Fill each row left to right. Click a cell and use its arrow to pick the value from the list.",
         "Date: fills in with the day this file was downloaded once you pick a warehouse. Type over it to use another day - today or any later date (no upper limit). Past dates are rejected.",
-        "BIPL Warehouse Code: pick your warehouse.  Blinkit Store Code: the list shows only the stores served by the warehouse picked on the same row.",
+        "BIPL Warehouse Code: pick your warehouse - each entry reads CODE | NAME, so you can type part of the code or the name to find it.  Blinkit Store Code: the list shows only the stores served by the warehouse picked on the same row.",
         "SKU Name: click the arrow and pick, or start typing part of the product name to find it (newer Microsoft 365 narrows the list as you type).",
         "Quantity: whole cases, 1 or more.  Batch is typed (optional).  Manufacturing Date is optional, up to today.",
-        "The warehouse list holds the warehouses that have Blinkit stores mapped. The lists are fixed when this file is downloaded - if warehouses, stores or SKUs change, download a fresh template.",
+        "The warehouse list holds every warehouse; a warehouse with no Blinkit store mapped shows an empty store list and cannot be uploaded until IT Admin maps a store. The lists are fixed when this file is downloaded - if warehouses, stores or SKUs change, download a fresh template.",
         "Pasting over cells skips the dropdown checks - the upload still checks every row and lists the ones with errors.",
         f"Maximum {MAX_UPLOAD_ROWS} rows per file.",
     ]:
@@ -561,6 +562,8 @@ async def upload_check(file: UploadFile = File(...), db: Session = Depends(get_d
             errors.append({"row": rnum, "error": f"More than {MAX_UPLOAD_ROWS} rows — remaining rows ignored"})
             break
         raw = {k: (r[i] if i is not None and i < len(r) else None) for k, i in idx.items()}
+        if isinstance(raw["warehouse_code"], str) and " | " in raw["warehouse_code"]:
+            raw["warehouse_code"] = raw["warehouse_code"].split(" | ", 1)[0].strip()    # dropdown value "CODE | NAME"
         if all(v is None or str(v).strip() == "" for k, v in raw.items() if k not in ("inv_date", "sku_name")):
             total -= 1                  # only the pre-filled date: an empty row, not a line
             continue

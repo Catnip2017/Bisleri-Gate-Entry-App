@@ -189,12 +189,15 @@ def test_template_and_upload(env):
     wb = load_workbook(io.BytesIO(t.content))
     ws = wb["Inventory"]
     today = inv._today().strftime("%d/%m/%Y")
-    assert [x.value for x in ws[1]] == ["Date (DD/MM/YYYY)", "Blinkit Store Code", "BIPL Warehouse Code", "SKU Name",
+    assert [x.value for x in ws[1]] == ["Date (DD/MM/YYYY)", "BIPL Warehouse Code", "Blinkit Store Code", "SKU Name",
                                         "Quantity (cases)", "Batch (optional)", "Manufacturing Date (optional)"]   # no SKU code column
-    ws.append([today, "C100", "WH1", "Bisleri 1L x 12", 4, "B1", None])
-    ws.append([today, "C100", "WH9", "Bisleri 1L x 12", 4, None, None])      # bad wh
+    g = load_workbook(io.BytesIO(as_("op1").get("/inventory/template/guided").content))["Inventory"]
+    assert [x.value for x in g[1]] == [x.value for x in ws[1]]                 # both templates: same column order
+    c = as_("op1")
+    ws.append([today, "WH1", "C100", "Bisleri 1L x 12", 4, "B1", None])
+    ws.append([today, "WH9", "C100", "Bisleri 1L x 12", 4, None, None])      # bad wh
     ws.append([None, None, None, None, None, None, None])                   # blank -> skipped
-    ws.append([today, "C100", "WH2", "Bisleri 1L x 12", "x", None, None])   # bad qty
+    ws.append([today, "WH2", "C100", "Bisleri 1L x 12", "x", None, None])   # bad qty
     buf = io.BytesIO(); wb.save(buf)
     r = c.post("/inventory/upload/check",
                files={"file": ("inv.xlsx", buf.getvalue(),
@@ -238,6 +241,13 @@ def test_guided_dropdown_template(env):
     b = r.json()
     assert b["total_rows"] == 2 and len(b["valid"]) == 1 and [e["row"] for e in b["errors"]] == [3]
     assert b["valid"][0]["sku_name"] == "Bisleri 500ml x 24"
+    # warehouses are offered as "CODE | NAME" (searchable by name) and read back as the code
+    heads = [r[7] for r in lists.iter_rows(min_row=2, values_only=True) if r[7]]
+    assert heads[0].startswith("WH1")
+    ws["A2"], ws["B2"], ws["C2"], ws["D2"], ws["E2"] = today, heads[0], "C100", "Bisleri 500ml x 24", 2
+    buf = io.BytesIO(); wb.save(buf)
+    r2 = c.post("/inventory/upload/check", files={"file": ("g2.xlsx", buf.getvalue(), "application/octet-stream")}).json()
+    assert r2["valid"] and r2["valid"][0]["warehouse_code"] == "WH1"
     assert as_("bk1").get("/inventory/template/guided").status_code == 403
     assert as_("adm").get("/inventory/template/guided").status_code == 200
     assert as_("op1").get("/inventory/template").status_code == 200              # plain one still there
