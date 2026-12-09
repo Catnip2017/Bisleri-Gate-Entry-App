@@ -125,6 +125,15 @@ function SkuPicker({ value, onChange, error }) {
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(false);
   const timer = useRef(null);
+  const box = useRef(null);
+  // Clicking anywhere else on the page closes the list (web)
+  useEffect(() => {
+    if (!open || Platform.OS !== 'web' || typeof document === 'undefined') return undefined;
+    const away = (e) => { const el = box.current; if (el && el.contains && !el.contains(e.target)) setOpen(false); };
+    document.addEventListener('mousedown', away);
+    document.addEventListener('touchstart', away);
+    return () => { document.removeEventListener('mousedown', away); document.removeEventListener('touchstart', away); };
+  }, [open]);
   useEffect(() => {
     if (!open) return undefined;
     clearTimeout(timer.current);
@@ -136,7 +145,7 @@ function SkuPicker({ value, onChange, error }) {
     return () => clearTimeout(timer.current);
   }, [q, open]);
   return (
-    <View style={{ zIndex: open ? 70 : 1 }}>
+    <View ref={box} style={{ zIndex: open ? 70 : 1 }}>
       <TouchableOpacity
         onPress={() => { setOpen((o) => !o); setQ(''); }}
         accessibilityRole="button" accessibilityLabel={`SKU: ${value ? value.name : 'Select SKU'}`}
@@ -161,7 +170,7 @@ function SkuPicker({ value, onChange, error }) {
           <ScrollView style={{ maxHeight: 260 }} nestedScrollEnabled keyboardShouldPersistTaps="handled">
             {loading && <ActivityIndicator style={{ margin: 10 }} color={C.green} />}
             {!loading && rows.map((r) => (
-              <TouchableOpacity key={r.code} onPress={() => { onChange(r); setOpen(false); }}
+              <TouchableOpacity key={r.code} onPress={() => { onChange(value?.code === r.code ? null : r); setOpen(false); }}
                 accessibilityRole="button" accessibilityLabel={r.name}
                 style={{ paddingHorizontal: 12, paddingVertical: 9, backgroundColor: value?.code === r.code ? '#EAF5F0' : '#fff' }}>
                 <Text style={{ fontSize: 13, color: C.text, fontWeight: '600' }}>{r.name}</Text>
@@ -575,7 +584,7 @@ function DashboardPage({ user, onGo, active, admin }) {
         <View style={{ flex: 1, minWidth: 220 }}>
           <Text style={{ fontSize: 20, fontWeight: '800', color: C.deep }}>Welcome{user?.firstName ? `, ${user.firstName}` : ''}</Text>
           <Text style={{ fontSize: 13.5, color: C.sub, marginTop: 3 }}>
-            {admin ? "All warehouses and stores. Entry can be tried here, but IT Admin can't submit inventory." : "Record today's stock for your Blinkit stores. Lines can't be edited after Submit All."}
+            {admin ? "All warehouses and stores. Entry can be tried here, but IT Admin can't submit inventory." : "Record today's stock for any warehouse and the Blinkit stores mapped to it. Lines can't be edited after Submit All."}
           </Text>
         </View>
         <Btn label="Inventory Entry" icon="add-box" onPress={() => onGo('entry')} />
@@ -588,20 +597,8 @@ function DashboardPage({ user, onGo, active, admin }) {
             <Stat label="Lines today" value={d.lines_today} icon="list-alt" />
             <Stat label="Cases today" value={d.cases_today.toLocaleString('en-IN')} icon="inventory-2" />
             <Stat label="Stores today" value={d.stores_today} icon="storefront" />
-            <Stat label={admin ? 'Warehouses' : 'Mapped warehouses'} value={d.warehouses.length} icon="warehouse" />
+            {admin ? <Stat label="Warehouses" value={d.warehouses.length} icon="warehouse" /> : null}
           </View>
-          {!admin && (
-            <View style={card}>
-              <Text style={{ fontSize: 15, fontWeight: '700', color: C.text, marginBottom: 10 }}>Warehouses with stores mapped</Text>
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                {d.warehouses.map((w) => (
-                  <View key={w.code} style={{ backgroundColor: C.soft, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 6 }}>
-                    <Text style={{ fontSize: 12.5, color: C.deep, fontWeight: '700' }}>{w.code}<Text style={{ fontWeight: '400' }}>{w.name ? `  ${w.name}` : ''}</Text></Text>
-                  </View>
-                ))}
-              </View>
-            </View>
-          )}
         </>
       )}
     </View>
