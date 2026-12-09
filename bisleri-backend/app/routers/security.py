@@ -414,8 +414,9 @@ def export_users_access(payload: UsersExportIn, request: Request, db: Session = 
             "Disabled" if u.is_active is False else "Active",
             f"{u.warehouse_code} · {u.warehouse_name}" if u.warehouse_code else None, u.site_code, u.department,
             ", ".join(sorted(gp.get(u.username, []))) or (u.gate_pass_location or None), u.copacker_location,
-            ", ".join(sorted(inv_wh.get(u.username, []))) or None,
-            ", ".join(sorted(inv_vw.get(u.username, []))) or None, inv_st.get(u.username),
+            # operators are assigned no warehouses (8 Dec 2026): they use every warehouse; old assignments are ignored
+            "All warehouses" if INVENTORY_OPERATOR in set(normalize_roles(u.role)) else None,
+            None, inv_st.get(u.username),
             u.email, u.phone_number, fmt(u.last_login), fmt(s), fmt(c), pw.get(u.username),
         ])
     widths = [16, 14, 14, 30, 10, 28, 8, 14, 28, 18, 22, 22, 14, 26, 12, 16, 16, 16, 16]

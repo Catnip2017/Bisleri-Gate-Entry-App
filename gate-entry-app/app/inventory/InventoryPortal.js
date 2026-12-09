@@ -144,7 +144,7 @@ function SkuPicker({ value, onChange, error }) {
           value && !error && { borderColor: C.green }, Platform.OS === 'web' ? { cursor: 'pointer' } : null]}
       >
         <Text style={{ flex: 1, fontSize: 13.5, color: value ? C.text : C.muted }} numberOfLines={1}>
-          {value ? `${value.name}  ·  ${value.code}` : 'Search SKU name or code'}
+          {value ? value.name : 'Search SKU name'}
         </Text>
         <MaterialIcons name="search" size={18} color={C.muted} />
       </TouchableOpacity>
@@ -155,7 +155,7 @@ function SkuPicker({ value, onChange, error }) {
           ...(Platform.OS === 'web' ? { boxShadow: '0px 6px 18px rgba(0,0,0,0.12)' } : { elevation: 8 }),
         }}>
           <TextInput
-            value={q} onChangeText={setQ} autoFocus placeholder="Type SKU name or code…" placeholderTextColor={C.muted}
+            value={q} onChangeText={setQ} autoFocus placeholder="Type SKU name…" placeholderTextColor={C.muted}
             style={{ marginHorizontal: 8, marginBottom: 4, borderWidth: 1, borderColor: '#CFDDD7', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 7, fontSize: 13 }}
           />
           <ScrollView style={{ maxHeight: 260 }} nestedScrollEnabled keyboardShouldPersistTaps="handled">
@@ -164,8 +164,7 @@ function SkuPicker({ value, onChange, error }) {
               <TouchableOpacity key={r.code} onPress={() => { onChange(r); setOpen(false); }}
                 accessibilityRole="button" accessibilityLabel={r.name}
                 style={{ paddingHorizontal: 12, paddingVertical: 9, backgroundColor: value?.code === r.code ? '#EAF5F0' : '#fff' }}>
-                <Text style={{ fontSize: 13, color: C.text, fontWeight: '600' }}>{r.name || r.code}</Text>
-                <Text style={{ fontSize: 11.5, color: C.sub }}>{r.code}</Text>
+                <Text style={{ fontSize: 13, color: C.text, fontWeight: '600' }}>{r.name}</Text>
               </TouchableOpacity>
             ))}
             {!loading && rows.length === 0 && <Text style={{ padding: 12, fontSize: 12.5, color: C.muted }}>No SKUs found</Text>}
@@ -236,8 +235,9 @@ function LineForm({ initial, lookups, saved, onSubmit, onCancel, submitLabel }) 
   const [busy, setBusy] = useState(false);
   const set = (k, v) => { setF((x) => ({ ...x, [k]: v })); setFErr((e) => ({ ...e, [k]: null })); setWarn(null); setMsg(''); };
   const withCurrent = (opts, code) => (code && !opts.some((o) => o.value === code) ? [...opts, { value: code, label: code }] : opts);
+  const [allWh, setAllWh] = useState(false);     // false = only warehouses that have a store mapped
   const whOptions = withCurrent(
-    lookups.warehouses.filter((w) => !f.store_code || whsOf(f.store_code).includes(w.code)).map(fmtWh), f.warehouse_code);
+    lookups.warehouses.filter((w) => (allWh || w.mapped) && (!f.store_code || whsOf(f.store_code).includes(w.code))).map(fmtWh), f.warehouse_code);
   const storeOptions = withCurrent(
     lookups.stores.filter((c) => !f.warehouse_code || storesOf(f.warehouse_code).includes(c.code)).map((c) => ({ value: c.code, label: c.label })),
     f.store_code);
@@ -306,6 +306,10 @@ function LineForm({ initial, lookups, saved, onSubmit, onCancel, submitLabel }) 
         </Field>
         <Field title="BIPL warehouse *" z={40} minWidth={220}>
           <SearchSelect name="BIPL warehouse" options={whOptions} value={f.warehouse_code} onChange={(v) => { pickWarehouse(v); setFErr((x) => ({ ...x, store_code: null, warehouse_code: null })); }} placeholder="Select warehouse" error={fErr.warehouse_code} />
+          <TouchableOpacity onPress={() => setAllWh((v) => !v)} accessibilityRole="button" accessibilityLabel="Switch warehouse list"
+            style={{ marginTop: 4 }}>
+            <Text style={{ fontSize: 12, color: C.green, fontWeight: '600' }}>{allWh ? 'Showing all warehouses · show mapped only' : 'Showing mapped warehouses · show all'}</Text>
+          </TouchableOpacity>
           {err('warehouse_code')}
         </Field>
         <Field title="Blinkit store *" z={39} minWidth={220}>
@@ -425,7 +429,7 @@ function DuplicateDialog({ items, onCancel, onConfirm, total }) {
         <View key={d.index} style={{ paddingVertical: 9, borderTopWidth: 1, borderTopColor: '#EEF3F1' }}>
           <Check
             on={keep.has(d.index)} onPress={() => toggle(d.index)}
-            label={`Line ${d.index + 1}: ${ddmmyyyy(d.inv_date)} · ${d.store_code}${d.store_name ? ` ${d.store_name}` : ''} · ${d.warehouse_code} · ${d.sku_name || d.sku_code} — ${d.quantity} case(s)`}
+            label={`Line ${d.index + 1}: ${ddmmyyyy(d.inv_date)} · ${d.store_code}${d.store_name ? ` ${d.store_name}` : ''} · ${d.warehouse_code} · ${d.sku_name} — ${d.quantity} case(s)`}
             sub={(
               <View style={{ marginTop: 2 }}>
                 {d.saved.map((s) => (
@@ -461,7 +465,7 @@ function HistoryDialog({ row, onClose }) {
   return (
     <Overlay title="Line history" onClose={onClose} width={620} footer={<Btn label="Close" kind="outline" onPress={onClose} small />}>
       <Text style={{ fontSize: 13, color: C.text, fontWeight: '600' }}>
-        {ddmmyyyy(row.inv_date)} · {row.store_code} · {row.warehouse_code} · {row.sku_name || row.sku_code}
+        {ddmmyyyy(row.inv_date)} · {row.store_code} · {row.warehouse_code} · {row.sku_name}
       </Text>
       {err ? <Text style={{ color: C.red, marginTop: 8 }}>{err}</Text> : null}
       {!data && !err ? <ActivityIndicator style={{ margin: 16 }} color={C.green} /> : null}
@@ -535,10 +539,10 @@ function SkuSummary({ params, active, viewer, reloadKey }) {
       {data && data.rows.length > 0 ? (
         <ScrollView style={{ maxHeight: 300 }} nestedScrollEnabled>
           {data.rows.map((r) => (
-            <View key={r.sku_code || r.sku_name} style={{ paddingVertical: 6, borderTopWidth: 1, borderTopColor: '#EEF3F1' }}>
+            <View key={r.sku_name} style={{ paddingVertical: 6, borderTopWidth: 1, borderTopColor: '#EEF3F1' }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
                 <Text style={{ flex: 1, fontSize: 13, color: '#2B3A42' }} numberOfLines={2}>
-                  {r.sku_name}{!viewer && r.sku_code ? <Text style={{ color: C.muted }}>  ({r.sku_code})</Text> : null}
+                  {r.sku_name}
                 </Text>
                 <Text style={{ fontSize: 13.5, fontWeight: '800', color: C.text, minWidth: 70, textAlign: 'right' }}>{r.cases.toLocaleString('en-IN')}</Text>
               </View>
@@ -588,7 +592,7 @@ function DashboardPage({ user, onGo, active, admin }) {
           </View>
           {!admin && (
             <View style={card}>
-              <Text style={{ fontSize: 15, fontWeight: '700', color: C.text, marginBottom: 10 }}>Your warehouses</Text>
+              <Text style={{ fontSize: 15, fontWeight: '700', color: C.text, marginBottom: 10 }}>Warehouses with stores mapped</Text>
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
                 {d.warehouses.map((w) => (
                   <View key={w.code} style={{ backgroundColor: C.soft, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 6 }}>
@@ -616,13 +620,14 @@ function EntryPage({ lookups, lines, setLines, readOnly }) {
   const storeName = (code) => lookups.stores.find((c) => c.code === code)?.name || '';
   const whName = (code) => lookups.warehouses.find((w) => w.code === code)?.name || '';
   const fmtWh = (w) => ({ value: w.code, label: w.name ? `${w.code} — ${w.name}` : w.code });
-  const initWh = lookups.warehouses.length === 1 ? lookups.warehouses[0].code : null;
+  const initWh = null;
   const initStores = initWh ? storesOf(initWh) : [];
 
   const blank = { inv_date: today, store_code: initStores.length === 1 ? initStores[0] : null, warehouse_code: initWh, sku: null, quantity: '', batch_no: '', mfg_date: null };
   const [form, setForm] = useState(blank);
+  const [allWh, setAllWh] = useState(false);     // false = only warehouses that have a store mapped
   const whOptions = lookups.warehouses
-    .filter((w) => !form.store_code || whsOf(form.store_code).includes(w.code)).map(fmtWh);
+    .filter((w) => (allWh || w.mapped) && (!form.store_code || whsOf(form.store_code).includes(w.code))).map(fmtWh);
   const storeOptions = lookups.stores
     .filter((c) => !form.warehouse_code || storesOf(form.warehouse_code).includes(c.code))
     .map((c) => ({ value: c.code, label: c.label }));
@@ -842,7 +847,14 @@ function EntryPage({ lookups, lines, setLines, readOnly }) {
           </Field>
           <Field title="BIPL warehouse *" z={39}>
             <SearchSelect name="BIPL warehouse" options={whOptions} value={form.warehouse_code} onChange={(v) => { pickWarehouse(v); setFErr((e) => ({ ...e, store_code: null, warehouse_code: null })); }} placeholder="Select warehouse" error={fErr.warehouse_code} />
+            <TouchableOpacity onPress={() => setAllWh((v) => !v)} accessibilityRole="button" accessibilityLabel="Switch warehouse list"
+              style={{ marginTop: 4 }}>
+              <Text style={{ fontSize: 12, color: C.green, fontWeight: '600' }}>{allWh ? 'Showing all warehouses · show mapped only' : 'Showing mapped warehouses · show all'}</Text>
+            </TouchableOpacity>
             {fErr.warehouse_code ? <Text style={{ color: C.red, fontSize: 12 }}>{fErr.warehouse_code}</Text> : null}
+            {form.warehouse_code && !storesOf(form.warehouse_code).length ? (
+              <Text style={{ color: '#B45309', fontSize: 12, marginTop: 4 }}>No Blinkit store is mapped to this warehouse yet. Ask IT Admin to map one.</Text>
+            ) : null}
           </Field>
         </View>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12, marginTop: 12, zIndex: 20 }}>
@@ -894,7 +906,7 @@ function EntryPage({ lookups, lines, setLines, readOnly }) {
                     cells={[
                       ddmmyyyy(l.inv_date), `${l.store_code}${l.store_name ? ` · ${l.store_name}` : ''}`,
                       `${l.warehouse_code}${l.warehouse_name ? ` · ${l.warehouse_name}` : ''}`,
-                      `${l.sku_name || ''} (${l.sku_code})`, String(l.quantity), l.batch_no || '—',
+                      l.sku_name || '', String(l.quantity), l.batch_no || '—',
                       l.mfg_date ? ddmmyyyy(l.mfg_date) : '—',
                       <View key="x" style={{ flexDirection: 'row', alignItems: 'center' }}>
                         <TouchableOpacity onPress={() => setEditLine(l)} accessibilityRole="button" accessibilityLabel="Edit line" style={{ padding: 4 }}>
@@ -981,6 +993,7 @@ function EntriesPage({ mode, lookups, active, asViewer, previewStore }) {
   const [reload, setReload] = useState(0);
   const [dlg, setDlg] = useState(null);      // { kind: 'edit' | 'withdraw' | 'history', row }
   const canEdit = lookups.kind === 'operator' && !asViewer;
+  const mine = (r) => r.created_by === lookups.username;   // operators change only the lines they entered
   const canHistory = (lookups.kind === 'operator' || lookups.kind === 'admin') && !asViewer;
 
   const range = mode === 'view' ? [day, day] : [from, to];
@@ -1037,7 +1050,7 @@ function EntriesPage({ mode, lookups, active, asViewer, previewStore }) {
   );
   const actionsCell = (r) => (
     <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-      {canEdit && r.is_active !== false ? (
+      {canEdit && mine(r) && r.is_active !== false ? (
         <TouchableOpacity onPress={() => setDlg({ kind: 'edit', row: r })} accessibilityRole="button" accessibilityLabel="Edit line" style={{ padding: 5 }}>
           <MaterialIcons name="edit" size={18} color={C.green} />
         </TouchableOpacity>
@@ -1045,7 +1058,7 @@ function EntriesPage({ mode, lookups, active, asViewer, previewStore }) {
       <TouchableOpacity onPress={() => setDlg({ kind: 'history', row: r })} accessibilityRole="button" accessibilityLabel="Line history" style={{ padding: 5 }}>
         <MaterialIcons name="history" size={18} color={C.sub} />
       </TouchableOpacity>
-      {canEdit && r.is_active !== false ? (
+      {canEdit && mine(r) && r.is_active !== false ? (
         <TouchableOpacity onPress={() => setDlg({ kind: 'withdraw', row: r })} accessibilityRole="button" accessibilityLabel="Withdraw line" style={{ padding: 5 }}>
           <MaterialIcons name="delete-outline" size={18} color={C.red} />
         </TouchableOpacity>
@@ -1055,7 +1068,7 @@ function EntriesPage({ mode, lookups, active, asViewer, previewStore }) {
   const cellsOf = (r) => (viewer
     ? [ddmmyyyy(r.inv_date), storeLabel(r), r.warehouse_name || '—', r.sku_name || '—', String(r.quantity), updatedCell(r)]
     : [ddmmyyyy(r.inv_date), storeLabel(r), `${r.warehouse_code}${r.warehouse_name ? ` · ${r.warehouse_name}` : ''}`,
-      `${r.sku_name || ''} (${r.sku_code})`, String(r.quantity), r.batch_no || '—', r.mfg_date ? ddmmyyyy(r.mfg_date) : '—',
+      r.sku_name || '', String(r.quantity), r.batch_no || '—', r.mfg_date ? ddmmyyyy(r.mfg_date) : '—',
       r.created_by || '—', updatedCell(r), ...(canHistory ? [actionsCell(r)] : [])]);
   const pages = data ? Math.max(1, Math.ceil(data.total / PAGE)) : 1;
 
@@ -1137,7 +1150,7 @@ function EntriesPage({ mode, lookups, active, asViewer, previewStore }) {
       {dlg?.kind === 'withdraw' ? (
         <ReasonDialog
           title="Withdraw this line?" confirmText="Withdraw"
-          text={`${ddmmyyyy(dlg.row.inv_date)} · ${dlg.row.store_code} · ${dlg.row.warehouse_code} · ${dlg.row.sku_name || dlg.row.sku_code} — ${dlg.row.quantity} case(s). It will be left out of every view, total and export. The line and your reason stay in its history.`}
+          text={`${ddmmyyyy(dlg.row.inv_date)} · ${dlg.row.store_code} · ${dlg.row.warehouse_code} · ${dlg.row.sku_name} — ${dlg.row.quantity} case(s). It will be left out of every view, total and export. The line and your reason stay in its history.`}
           onClose={() => setDlg(null)}
           onConfirm={async (reason) => { await inventoryAPI.withdrawEntry(dlg.row.id, reason); setDlg(null); setReload((n) => n + 1); showAlert('Withdrawn', 'The line was withdrawn. Its history is kept.'); }}
         />
@@ -1274,15 +1287,8 @@ export default function InventoryPortal() {
               <View style={[card, { backgroundColor: '#FFF8E6', borderColor: '#F3D58A', marginBottom: 14 }]}>
                 <Text style={{ color: '#7A5A00', fontSize: 13.5 }}>
                   {lookups.warehouses.length === 0
-                    ? 'Your account has no warehouses mapped yet. Please ask IT Admin to update your access.'
-                    : 'No Blinkit stores are mapped to your warehouses yet. Please ask IT Admin to map them.'}
-                </Text>
-              </View>
-            )}
-            {lookups.kind === 'operator' && lookups.stores.length > 0 && (lookups.warehouses_without_stores || []).length > 0 && (
-              <View style={[card, { backgroundColor: '#FFF8E6', borderColor: '#F3D58A', marginBottom: 14 }]}>
-                <Text style={{ color: '#7A5A00', fontSize: 13.5 }}>
-                  No Blinkit stores are mapped yet to: {lookups.warehouses_without_stores.join(', ')}. Stock can't be entered for these until IT Admin maps them.
+                    ? 'There are no warehouses in the warehouse master yet. Please ask IT Admin to load them.'
+                    : 'No Blinkit stores are mapped to any warehouse yet. Please ask IT Admin to map them.'}
                 </Text>
               </View>
             )}

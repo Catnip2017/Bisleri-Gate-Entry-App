@@ -2,8 +2,8 @@
 // Inventory Portal roles (26 Nov 2026), shared by Register and Assign Access.
 // 30 Nov 2026: the stores follow the Warehouse & Stores mapping, so:
 //
-//   Bisleri Inventory Operator : Warehouses (many). The Blinkit stores are the ones
-//                                mapped to those warehouses (shown, not picked).
+//   Bisleri Inventory Operator : No warehouses are assigned (Dec 2026). The operator sees every
+//                                warehouse and picks one per entry; stores follow the mapping.
 //   Blinkit Inventory Viewer   : Blinkit store (one, from the store master). Sees that
 //                                store's stock from every warehouse mapped to it.
 //
@@ -23,7 +23,6 @@ export const needsInventoryScope = (roles) => roles.includes(INV_OPERATOR) || ro
 // Client-side check before saving; server repeats it (inventory_access.py).
 export function inventoryScopeError(roles, v) {
   if (!needsInventoryScope(roles)) return null;
-  if (roles.includes(INV_OPERATOR) && !v.warehouses.length) return 'Select at least one warehouse for this Inventory Operator';
   if (roles.includes(INV_VIEWER) && !(v.store_code || '').trim()) return 'Select the Blinkit store for this Blinkit Inventory Viewer';
   return null;
 }
@@ -65,9 +64,6 @@ export default function InventoryScope({ roles, value, onChange, warehouses = []
   const hint = { fontSize: 11.5, color: '#8B99A3', marginTop: 4 };
 
   // What follows from the Warehouse & Stores mapping
-  const opStores = operator && mapping
-    ? [...new Set(value.warehouses.flatMap((w) => mapping[w] || []))].sort() : [];
-  const opNoStores = operator && mapping ? value.warehouses.filter((w) => !(mapping[w] || []).length) : [];
   const viewerWh = viewer && mapping && value.store_code
     ? Object.keys(mapping).filter((w) => (mapping[w] || []).includes(value.store_code)).sort() : [];
 
@@ -102,26 +98,11 @@ export default function InventoryScope({ roles, value, onChange, warehouses = []
         </View>
       )}
       {operator && (
-        <View style={{ marginBottom: 12, zIndex: 20 }}>
-          <Text style={label}>Warehouses *</Text>
-          <SearchMultiSelect options={whOptions} selected={value.warehouses} onChange={(v) => set('warehouses', v)}
-            allLabel={null} placeholder="Select warehouses" name="Inventory warehouses" />
-          <Text style={{ fontSize: 11.5, color: storeErr ? '#C62828' : '#8B99A3', marginTop: 4 }}>
-            {storeErr || 'The operator enters stock for these warehouses, for the Blinkit stores mapped to each of them.'}
+        <View style={{ marginBottom: 12 }}>
+          <Text style={{ fontSize: 12.5, color: '#2B3A42' }}>
+            No warehouse needs to be assigned. This operator sees all warehouses, chooses the warehouse for each entry,
+            and can change only the lines they entered themselves.
           </Text>
-          {value.warehouses.length > 0 && mapping ? (
-            <>
-              <Text style={{ fontSize: 12, color: opStores.length ? '#0F6B46' : '#B45309', marginTop: 6 }}>
-                {opStores.length ? `Blinkit stores: ${opStores.join(', ')} (from the warehouse/store mapping).`
-                  : 'No Blinkit stores are mapped to these warehouses yet — add them in Warehouse & Stores.'}
-              </Text>
-              {opNoStores.length > 0 && opStores.length > 0 ? (
-                <Text style={{ fontSize: 12, color: '#B45309', marginTop: 2 }}>
-                  No stores mapped yet for: {opNoStores.join(', ')}.
-                </Text>
-              ) : null}
-            </>
-          ) : null}
         </View>
       )}
     </View>

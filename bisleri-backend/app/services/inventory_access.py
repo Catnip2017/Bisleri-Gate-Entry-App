@@ -3,8 +3,9 @@
 # Assign Access mapping endpoint and every /inventory endpoint.
 #
 # Rules (30 Nov 2026 — the warehouse/store mapping decides the stores):
-#   Bisleri Inventory Operator : >= 1 warehouse. May enter / see stock for the
-#                                stores mapped to those warehouses.
+#   Bisleri Inventory Operator : no warehouses are assigned (8 Dec 2026). Sees every warehouse and
+#                                picks the one he enters stock for; the stores offered are those
+#                                mapped to that warehouse. Sees every line, edits only his own.
 #   Blinkit Inventory Viewer   : exactly 1 Blinkit store. Sees that store's stock
 #                                from every warehouse mapped to it.
 #   IT Admin                   : sees everything; entry is checked against the mapping too.
@@ -57,14 +58,8 @@ def set_access(db: Session, username: str, role_string: Optional[str],
     wh = sorted({(w or "").strip() for w in (warehouses or []) if (w or "").strip()})
     sc = (store_code or "").strip().upper() or None
 
-    if is_op:
-        if not wh:
-            raise HTTPException(status_code=400, detail="Select at least one warehouse for this Inventory Operator.")
-        known = {c for (c,) in db.query(LocationMaster.warehouse_code)
-                 .filter(LocationMaster.warehouse_code.in_(wh)).all()}
-        missing = [w for w in wh if w not in known]
-        if missing:
-            raise HTTPException(status_code=400, detail=f"Unknown warehouse: {', '.join(missing)}")
+    # An operator needs no warehouse assignment any more: anything sent is ignored and the old
+    # rows in inventory_operator_warehouses are left alone (the table is kept, no longer used).
     if is_viewer:
         if not sc:
             raise HTTPException(status_code=400, detail="Blinkit store is required for a Blinkit Inventory Viewer.")
@@ -72,11 +67,7 @@ def set_access(db: Session, username: str, role_string: Optional[str],
         if not store:
             raise HTTPException(status_code=400, detail=f"Unknown Blinkit store: {sc}")
 
-    db.query(InventoryOperatorWarehouse).filter(InventoryOperatorWarehouse.username == username).delete()
     db.query(InventoryViewerStore).filter(InventoryViewerStore.username == username).delete()
-    if is_op:
-        for w in wh:
-            db.add(InventoryOperatorWarehouse(username=username, warehouse_code=w))
     if is_viewer:
         db.add(InventoryViewerStore(username=username, store_code=sc))
 
@@ -96,10 +87,9 @@ def user_scope(db: Session, user: UsersMaster) -> dict:
                 "pairs": {(w, s) for (w, s) in rows}, "all_warehouses": False}
     acc = get_access(db, user.username)
     if INVENTORY_OPERATOR in roles:
-        whs = set(acc["warehouses"])
-        pairs = {(w, s) for (w, s) in rows if w in whs}
-        return {"kind": "operator", "warehouses": whs, "stores": {s for (_, s) in pairs},
-                "pairs": pairs, "all_warehouses": False}
+        # no limit on warehouses or stores he can SEE; a new line must still use a mapped pair
+        return {"kind": "operator", "warehouses": None, "stores": None,
+                "pairs": {(w, s) for (w, s) in rows}, "all_warehouses": False}
     if INVENTORY_VIEWER in roles:
         sc = acc["store_code"]
         return {"kind": "viewer", "warehouses": set(acc["derived_warehouses"]),

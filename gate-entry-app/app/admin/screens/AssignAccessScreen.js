@@ -652,7 +652,7 @@ const AssignAccessScreen = ({ initialUser = null }) => {
       const hadInv = needsInventoryScope((selectedUser.role || '').split(',').map(r => r.trim()));
       if (needsInv || hadInv) {
         await inventoryAPI.setAccess(selectedUser.username, needsInv ? {
-          warehouses: roles.includes(INV_OPERATOR) ? invScope.warehouses : [],
+          warehouses: [],
           store_code: roles.includes(INV_VIEWER) ? invScope.store_code : null,
         } : { warehouses: [], store_code: null }, reason);
       }
