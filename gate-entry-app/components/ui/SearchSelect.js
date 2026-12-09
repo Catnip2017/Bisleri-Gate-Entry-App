@@ -2,7 +2,7 @@
 //
 //   <SearchMultiSelect>  checkbox list; selected = [] means "all" (filters)
 //                        or "none yet" (forms — pass allLabel=null).
-//   <SearchSelect>       pick exactly one value.
+//   <SearchSelect>       pick exactly one value (clearable: clicking the chosen value again clears it).
 //
 // options: [{ value, label }] (or plain strings). Same look as the
 // User Management filters (teal border when something is chosen).
@@ -140,7 +140,7 @@ export function SearchMultiSelect({
 }
 
 export function SearchSelect({
-  title, name, options, value, onChange, placeholder = 'Select…', width, error, disabled, testID,
+  title, name, options, value, onChange, placeholder = 'Select…', width, error, disabled, testID, clearable = false,
 }) {
   const m = useMenu(options);
   const current = m.all.find((o) => o.value === value);
@@ -170,7 +170,7 @@ export function SearchSelect({
           )}
           <ScrollView style={{ maxHeight: 260 }} nestedScrollEnabled keyboardShouldPersistTaps="handled">
             {m.shown.map((o) => (
-              <TouchableOpacity key={o.value} onPress={() => { onChange(o.value); m.setOpen(false); }}
+              <TouchableOpacity key={o.value} onPress={() => { onChange(clearable && o.value === value ? null : o.value); m.setOpen(false); }}
                 accessibilityRole="button" accessibilityLabel={o.label}
                 style={[S.item, o.value === value && { backgroundColor: '#EAF5F0' }]}>
                 <Text style={{ fontSize: 13, color: '#12202A', fontWeight: o.value === value ? '700' : '400' }}>{o.label}</Text>

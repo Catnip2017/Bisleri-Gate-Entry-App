@@ -251,10 +251,12 @@ function LineForm({ initial, lookups, saved, onSubmit, onCancel, submitLabel }) 
     lookups.stores.filter((c) => !f.warehouse_code || storesOf(f.warehouse_code).includes(c.code)).map((c) => ({ value: c.code, label: c.label })),
     f.store_code);
   const pickWarehouse = (v) => setF((x) => {
+    if (!v) return { ...x, warehouse_code: null };      // cleared: leave the store as it is
     const ok = storesOf(v);
     return { ...x, warehouse_code: v, store_code: x.store_code && ok.includes(x.store_code) ? x.store_code : (ok.length === 1 ? ok[0] : null) };
   });
   const pickStore = (v) => setF((x) => {
+    if (!v) return { ...x, store_code: null };
     const ok = whsOf(v);
     return { ...x, store_code: v, warehouse_code: x.warehouse_code && ok.includes(x.warehouse_code) ? x.warehouse_code : (ok.length === 1 ? ok[0] : null) };
   });
@@ -314,7 +316,7 @@ function LineForm({ initial, lookups, saved, onSubmit, onCancel, submitLabel }) 
           {err('inv_date')}
         </Field>
         <Field title="BIPL warehouse *" z={40} minWidth={220}>
-          <SearchSelect name="BIPL warehouse" options={whOptions} value={f.warehouse_code} onChange={(v) => { pickWarehouse(v); setFErr((x) => ({ ...x, store_code: null, warehouse_code: null })); }} placeholder="Select warehouse" error={fErr.warehouse_code} />
+          <SearchSelect clearable name="BIPL warehouse" options={whOptions} value={f.warehouse_code} onChange={(v) => { pickWarehouse(v); setFErr((x) => ({ ...x, store_code: null, warehouse_code: null })); }} placeholder="Select warehouse" error={fErr.warehouse_code} />
           <TouchableOpacity onPress={() => setAllWh((v) => !v)} accessibilityRole="button" accessibilityLabel="Switch warehouse list"
             style={{ marginTop: 4 }}>
             <Text style={{ fontSize: 12, color: C.green, fontWeight: '600' }}>{allWh ? 'Showing all warehouses · show mapped only' : 'Showing mapped warehouses · show all'}</Text>
@@ -322,7 +324,7 @@ function LineForm({ initial, lookups, saved, onSubmit, onCancel, submitLabel }) 
           {err('warehouse_code')}
         </Field>
         <Field title="Blinkit store *" z={39} minWidth={220}>
-          <SearchSelect name="Blinkit store" options={storeOptions} value={f.store_code} onChange={(v) => { pickStore(v); setFErr((x) => ({ ...x, store_code: null, warehouse_code: null })); }} placeholder="Select store" error={fErr.store_code} />
+          <SearchSelect clearable name="Blinkit store" options={storeOptions} value={f.store_code} onChange={(v) => { pickStore(v); setFErr((x) => ({ ...x, store_code: null, warehouse_code: null })); }} placeholder="Select store" error={fErr.store_code} />
           {err('store_code')}
         </Field>
       </View>
@@ -641,11 +643,13 @@ function EntryPage({ lookups, lines, setLines, readOnly }) {
   const set = (k, v) => { setForm((f) => ({ ...f, [k]: v })); setFErr((e) => ({ ...e, [k]: null })); };
   // Picking one side keeps the other only if the pair is mapped; a single match is filled in.
   const pickWarehouse = (v) => setForm((f) => {
+    if (!v) return { ...f, warehouse_code: null };
     const ok = storesOf(v);
     const store = f.store_code && ok.includes(f.store_code) ? f.store_code : (ok.length === 1 ? ok[0] : null);
     return { ...f, warehouse_code: v, store_code: store };
   });
   const pickStore = (v) => setForm((f) => {
+    if (!v) return { ...f, store_code: null };
     const ok = whsOf(v);
     const wh = f.warehouse_code && ok.includes(f.warehouse_code) ? f.warehouse_code : (ok.length === 1 ? ok[0] : null);
     return { ...f, store_code: v, warehouse_code: wh };
@@ -839,11 +843,11 @@ function EntryPage({ lookups, lines, setLines, readOnly }) {
             {fErr.inv_date ? <Text style={{ color: C.red, fontSize: 12 }}>{fErr.inv_date}</Text> : null}
           </Field>
           <Field title="Blinkit store *" z={40}>
-            <SearchSelect name="Blinkit store" options={storeOptions} value={form.store_code} onChange={(v) => { pickStore(v); setFErr((e) => ({ ...e, store_code: null, warehouse_code: null })); }} placeholder="Select store" error={fErr.store_code} />
+            <SearchSelect clearable name="Blinkit store" options={storeOptions} value={form.store_code} onChange={(v) => { pickStore(v); setFErr((e) => ({ ...e, store_code: null, warehouse_code: null })); }} placeholder="Select store" error={fErr.store_code} />
             {fErr.store_code ? <Text style={{ color: C.red, fontSize: 12 }}>{fErr.store_code}</Text> : null}
           </Field>
           <Field title="BIPL warehouse *" z={39}>
-            <SearchSelect name="BIPL warehouse" options={whOptions} value={form.warehouse_code} onChange={(v) => { pickWarehouse(v); setFErr((e) => ({ ...e, store_code: null, warehouse_code: null })); }} placeholder="Select warehouse" error={fErr.warehouse_code} />
+            <SearchSelect clearable name="BIPL warehouse" options={whOptions} value={form.warehouse_code} onChange={(v) => { pickWarehouse(v); setFErr((e) => ({ ...e, store_code: null, warehouse_code: null })); }} placeholder="Select warehouse" error={fErr.warehouse_code} />
             <TouchableOpacity onPress={() => setAllWh((v) => !v)} accessibilityRole="button" accessibilityLabel="Switch warehouse list"
               style={{ marginTop: 4 }}>
               <Text style={{ fontSize: 12, color: C.green, fontWeight: '600' }}>{allWh ? 'Showing all warehouses · show mapped only' : 'Showing mapped warehouses · show all'}</Text>
