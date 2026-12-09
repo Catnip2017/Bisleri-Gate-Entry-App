@@ -897,13 +897,13 @@ function EntryPage({ lookups, lines, setLines, readOnly }) {
             No lines yet — add a line above or upload the Excel template.
           </Text>
         ) : (
-          <ScrollView horizontal>
+          <ScrollView horizontal contentContainerStyle={{ flexGrow: 1 }}>
             <View style={{ minWidth: 900, flex: 1 }}>
-              <Row head cells={['Date', 'Store', 'Warehouse', 'SKU', 'Cases', 'Batch', 'Mfg. date', '']} widths={ENTRY_W} />
+              <Row head cells={['Date', 'Store', 'Warehouse', 'SKU', 'Cases', 'Batch', 'Mfg. date', '']} widths={ENTRY_W} grows={ENTRY_GROW} />
               {lines.map((l) => (
                 <View key={l.id}>
                   <Row
-                    widths={ENTRY_W}
+                    widths={ENTRY_W} grows={ENTRY_GROW}
                     cells={[
                       ddmmyyyy(l.inv_date), `${l.store_code}${l.store_name ? ` · ${l.store_name}` : ''}`,
                       `${l.warehouse_code}${l.warehouse_name ? ` · ${l.warehouse_name}` : ''}`,
@@ -955,15 +955,16 @@ function EntryPage({ lookups, lines, setLines, readOnly }) {
   );
 }
 const ENTRY_W = [100, 170, 190, 250, 70, 100, 100, 76];
+const ENTRY_GROW = [0, 1, 1, 1, 0, 0, 0, 0];     // store, warehouse and SKU share the spare width so the table fills the card
 
-function Row({ cells, widths, head, tint }) {
+function Row({ cells, widths, head, tint, grows }) {
   return (
     <View style={{
       flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, paddingVertical: head ? 9 : 8,
       backgroundColor: head ? '#F4FAF7' : tint || '#fff', borderTopWidth: head ? 0 : 1, borderTopColor: '#EEF3F1',
     }}>
       {cells.map((c, i) => (
-        <View key={i} style={{ width: widths[i], flexGrow: i === 3 ? 1 : 0, paddingHorizontal: 6 }}>
+        <View key={i} style={{ width: widths[i], flexGrow: grows ? (grows[i] || 0) : (i === 3 ? 1 : 0), paddingHorizontal: 6 }}>
           {typeof c === 'string' || typeof c === 'number' ? (
             <Text style={head ? { fontSize: 11.5, fontWeight: '700', color: C.sub, letterSpacing: 0.5 } : { fontSize: 13, color: '#2B3A42' }} numberOfLines={2}>{c}</Text>
           ) : c}
