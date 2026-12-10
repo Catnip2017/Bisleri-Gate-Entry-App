@@ -772,36 +772,53 @@ function EntryPage({ lookups, lines, setLines, readOnly }) {
         )}
       </View>
 
-      {/* Single line */}
+      {/* Single line: warehouse fixed top right, then one row (wraps on narrow screens) */}
       <View style={[card, { zIndex: 20 }]}>
-        <Text style={{ fontSize: 16, fontWeight: '700', color: C.text, marginBottom: 12 }}>Add single line</Text>
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12, zIndex: 30 }}>
-          <TodayField date={today} />
-          <WarehouseField options={whOptions} value={form.warehouse_code} z={40}
-            onChange={(v) => set('warehouse_code', v)} error={fErr.warehouse_code} />
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 14, zIndex: 40 }}>
+          <Text style={{ fontSize: 16, fontWeight: '700', color: C.text }}>Add single line</Text>
+          {whOptions.length <= 1 ? (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: C.soft, borderRadius: 10, paddingHorizontal: 12, minHeight: 40, maxWidth: '100%' }}>
+              <MaterialIcons name="warehouse" size={18} color={C.green} />
+              <Text style={{ fontSize: 12.5, color: C.sub, fontWeight: '600' }}>BIPL warehouse</Text>
+              <Text style={{ fontSize: 14, color: C.text, fontWeight: '700', flexShrink: 1 }} numberOfLines={1}>
+                {whOptions[0] ? whOptions[0].label : 'No warehouse assigned'}
+              </Text>
+            </View>
+          ) : (
+            <View style={{ width: 360, maxWidth: '100%', zIndex: 40 }}>
+              <SearchSelect name="BIPL warehouse" options={whOptions} value={form.warehouse_code}
+                onChange={(v) => set('warehouse_code', v)} placeholder="Select warehouse *" error={fErr.warehouse_code} />
+            </View>
+          )}
         </View>
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12, marginTop: 12, zIndex: 20 }}>
-          <Field title="SKU *" flex={2} minWidth={260} z={38}>
+        {fErr.warehouse_code ? <Text style={{ color: C.red, fontSize: 12, textAlign: 'right', marginTop: -8, marginBottom: 8 }}>{fErr.warehouse_code}</Text> : null}
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start', gap: 12, zIndex: 30 }}>
+          <Field title="Date" flex={0.7} minWidth={120}>
+            <View style={[inputStyle(false), { justifyContent: 'center', backgroundColor: '#F4F7F6' }]}>
+              <Text style={{ fontSize: 14, color: C.text, fontWeight: '600' }}>{ddmmyyyy(today)}</Text>
+            </View>
+          </Field>
+          <Field title="SKU *" flex={3} minWidth={240} z={38}>
             <SkuPicker value={form.sku} onChange={(v) => set('sku', v)} error={fErr.sku} />
             {fErr.sku ? <Text style={{ color: C.red, fontSize: 12 }}>{fErr.sku}</Text> : null}
           </Field>
-          <Field title="Cases/Jars *" minWidth={130} flex={0.6}>
+          <Field title="Cases/Jars *" minWidth={110} flex={0.8}>
             <TextInput value={String(form.quantity)} onChangeText={(v) => set('quantity', v.replace(/[^0-9]/g, ''))}
               keyboardType="number-pad" placeholder="0" placeholderTextColor={C.muted} style={inputStyle(fErr.quantity)}
               accessibilityLabel="Quantity (cases/jars)" onSubmitEditing={addLine} />
             {fErr.quantity ? <Text style={{ color: C.red, fontSize: 12 }}>{fErr.quantity}</Text> : null}
           </Field>
-          <Field title="Batch (optional)" minWidth={140} flex={0.7}>
+          <Field title="Batch (optional)" minWidth={130} flex={1}>
             <TextInput value={form.batch_no} onChangeText={(v) => set('batch_no', v)} maxLength={100}
               placeholder="Batch no." placeholderTextColor={C.muted} style={inputStyle(false)} accessibilityLabel="Batch" />
           </Field>
-          <Field title="Mfg. date (optional)" minWidth={160} flex={0.8}>
+          <Field title="Mfg. date (optional)" minWidth={150} flex={1}>
             <DateField value={dateOf(form.mfg_date)} maxDate={dateOf(form.inv_date)} onChange={(d) => set('mfg_date', isoOf(d))} placeholder="Optional" />
             {fErr.mfg_date ? <Text style={{ color: C.red, fontSize: 12 }}>{fErr.mfg_date}</Text> : null}
           </Field>
-        </View>
-        <View style={{ flexDirection: 'row', justifyContent: 'flex-end', marginTop: 14 }}>
-          <Btn label="Add to list" icon="playlist-add" onPress={addLine} testID="inv-add" />
+          <View style={{ paddingTop: 25 }}>
+            <Btn label="Add to list" icon="playlist-add" onPress={addLine} testID="inv-add" />
+          </View>
         </View>
       </View>
 
@@ -820,7 +837,7 @@ function EntryPage({ lookups, lines, setLines, readOnly }) {
           </Text>
         ) : (
           <ScrollView horizontal contentContainerStyle={{ flexGrow: 1 }}>
-            <View style={{ minWidth: 800, flex: 1 }}>
+            <View style={{ minWidth: 800, flexGrow: 1 }}>
               <Row head cells={['Date', 'Warehouse', 'SKU', 'Cases/Jars', 'Batch', 'Mfg. date', '']} widths={ENTRY_W} grows={ENTRY_GROW} />
               {lines.map((l) => (
                 <View key={l.id}>
@@ -872,8 +889,8 @@ function EntryPage({ lookups, lines, setLines, readOnly }) {
     </View>
   );
 }
-const ENTRY_W = [100, 230, 300, 100, 110, 100, 76];
-const ENTRY_GROW = [0, 1, 1, 0, 0, 0, 0];     // warehouse and SKU share the spare width so the table fills the card
+const ENTRY_W = [100, 200, 240, 100, 100, 100, 76];
+const ENTRY_GROW = [0, 3, 4, 1, 1, 1, 0];     // warehouse and SKU share the spare width so the table fills the card
 
 function Row({ cells, widths, head, tint, grows }) {
   return (
@@ -953,9 +970,11 @@ function EntriesPage({ mode, lookups, active, asViewer, readOnly }) {
     .filter((w) => !viewer || showAllWh || w.assigned || whSel.includes(w.code))
     .map((w) => ({ value: w.code, label: w.name ? `${w.code} — ${w.name}` : w.code }));
   const cols = viewer
-    ? [['Date', 100], ['BIPL warehouse', 240], ['SKU', 300], ['Cases/Jars', 100], ['Updated', 150]]
-    : [['Date', 96], ['BIPL warehouse', 200], ['SKU', 240], ['Cases/Jars', 90], ['Batch', 90], ['Mfg. date', 96], ['Entered by', 100], ['Updated', 140],
-      ...(canHistory ? [['', 104]] : [])];
+    ? [['Date', 100, 0], ['BIPL warehouse', 240, 3], ['SKU', 300, 4], ['Cases/Jars', 100, 1], ['Updated', 160, 1]]
+    : [['Date', 96, 0], ['BIPL warehouse', 200, 3], ['SKU', 240, 4], ['Cases/Jars', 90, 1], ['Batch', 90, 1], ['Mfg. date', 96, 1], ['Entered by', 110, 1], ['Updated', 150, 1],
+      ...(canHistory ? [['', 104, 0]] : [])];
+  const colW = cols.map((c) => c[1]);
+  const colG = cols.map((c) => c[2]);
   const updatedCell = (r) => (
     <View>
       <Text style={{ fontSize: 13, color: '#2B3A42' }}>{stamp(r.updated_at)}</Text>
@@ -993,7 +1012,7 @@ function EntriesPage({ mode, lookups, active, asViewer, readOnly }) {
   return (
     <View style={{ gap: 14 }}>
       <View style={[card, { zIndex: 20 }]}>
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12, alignItems: 'flex-end' }}>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12, alignItems: 'flex-start' }}>
           {mode === 'view' ? (
             <Field title="Date" minWidth={170} flex={0}>
               <DateField value={dateOf(day)} onChange={(d) => setDay(isoOf(d))} />
@@ -1008,21 +1027,19 @@ function EntriesPage({ mode, lookups, active, asViewer, readOnly }) {
               </Field>
             </>
           )}
-          <Field title="Warehouses" minWidth={220} z={40}>
+          <Field title="Warehouses" minWidth={260} flex={1} z={40}>
             <SearchMultiSelect name="Warehouses" options={whOptions} selected={whSel} onChange={setWhSel} allLabel={viewer && !showAllWh ? 'All warehouses with stock entry' : 'All warehouses'} />
-            {viewer ? (
-              <TouchableOpacity onPress={() => setShowAllWh((v) => !v)} accessibilityRole="button" accessibilityLabel="Show all warehouses" style={{ marginTop: 4 }}>
-                <Text style={{ fontSize: 12, color: C.green, fontWeight: '600' }}>{showAllWh ? 'Showing all warehouses · show only active ones' : 'Showing warehouses with an operator · show all warehouses'}</Text>
-              </TouchableOpacity>
-            ) : null}
           </Field>
-          <Btn label="Export to Excel" icon="download" onPress={doExport} busy={exporting} disabled={!!rangeErr || !data?.total} />
-          {canHistory ? (
-            <View style={{ minHeight: 44, justifyContent: 'center' }}>
-              <Check on={showWithdrawn} onPress={() => setShowWithdrawn((v) => !v)} label="Show withdrawn lines" />
-            </View>
-          ) : null}
+          <View style={{ paddingTop: 25, flexDirection: 'row', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
+            {canHistory ? <Check on={showWithdrawn} onPress={() => setShowWithdrawn((v) => !v)} label="Show withdrawn lines" /> : null}
+            <Btn label="Export to Excel" icon="download" onPress={doExport} busy={exporting} disabled={!!rangeErr || !data?.total} />
+          </View>
         </View>
+        {viewer ? (
+          <TouchableOpacity onPress={() => setShowAllWh((v) => !v)} accessibilityRole="button" accessibilityLabel="Show all warehouses" style={{ marginTop: 8, alignSelf: 'flex-start' }}>
+            <Text style={{ fontSize: 12.5, color: C.green, fontWeight: '600' }}>{showAllWh ? 'Showing all warehouses · show only warehouses with an operator' : 'Showing warehouses with an operator · show all warehouses'}</Text>
+          </TouchableOpacity>
+        ) : null}
         {mode === 'history' ? (
           <Text style={{ fontSize: 12, color: rangeErr ? C.red : C.muted, marginTop: 8 }}>
             {rangeErr || `Up to ${max} days per search. Older records are kept — just pick older dates.`}
@@ -1050,11 +1067,11 @@ function EntriesPage({ mode, lookups, active, asViewer, readOnly }) {
 
       <View style={[card, { padding: 0, overflow: 'hidden' }]}>
         {err ? <Text style={{ color: C.red, padding: 16 }}>{err}</Text> : null}
-        <ScrollView horizontal>
-          <View style={{ minWidth: cols.reduce((s, c) => s + c[1], 16), flex: 1 }}>
-            <Row head cells={cols.map((c) => c[0])} widths={cols.map((c) => c[1])} />
+        <ScrollView horizontal contentContainerStyle={{ flexGrow: 1 }}>
+          <View style={{ minWidth: cols.reduce((s, c) => s + c[1], 16), flexGrow: 1 }}>
+            <Row head cells={cols.map((c) => c[0])} widths={colW} grows={colG} />
             {loading && !data ? <ActivityIndicator style={{ margin: 24 }} color={C.green} /> : null}
-            {data && data.results.map((r) => <Row key={r.id} cells={cellsOf(r)} widths={cols.map((c) => c[1])} />)}
+            {data && data.results.map((r) => <Row key={r.id} cells={cellsOf(r)} widths={colW} grows={colG} />)}
             {data && data.results.length === 0 ? (
               <Text style={{ color: C.muted, padding: 24, textAlign: 'center' }}>No inventory for the selected filters.</Text>
             ) : null}
