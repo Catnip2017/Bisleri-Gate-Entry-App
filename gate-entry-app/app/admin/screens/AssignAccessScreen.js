@@ -389,7 +389,7 @@ const AssignAccessScreen = ({ initialUser = null }) => {
     if (needsInventoryScope(userRoles)) {
       try {
         const a = await inventoryAPI.getAccess(user.username);
-        inv = { warehouses: a.warehouses || [], store_code: a.store_code || '' };
+        inv = { warehouses: a.warehouses || [] };
       } catch (e) {
         console.error('Failed to load inventory access:', e);
       }
@@ -651,10 +651,9 @@ const AssignAccessScreen = ({ initialUser = null }) => {
       // user moves off a portal role (server validates against the new role).
       const hadInv = needsInventoryScope((selectedUser.role || '').split(',').map(r => r.trim()));
       if (needsInv || hadInv) {
-        await inventoryAPI.setAccess(selectedUser.username, needsInv ? {
-          warehouses: [],
-          store_code: roles.includes(INV_VIEWER) ? invScope.store_code : null,
-        } : { warehouses: [], store_code: null }, reason);
+        await inventoryAPI.setAccess(selectedUser.username, {
+          warehouses: needsInv && roles.includes(INV_OPERATOR) ? invScope.warehouses : [],
+        }, reason);
       }
 
       // Update personal details

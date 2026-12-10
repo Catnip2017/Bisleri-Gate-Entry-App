@@ -1,98 +1,71 @@
 # app/services/inventory_access.py - Who may see / enter what in the Blinkit
-# Inventory Portal. Single place for the mapping rules, used by Register, the
-# Assign Access mapping endpoint and every /inventory endpoint.
+# Inventory Portal. Single place for the access rules, used by Register, the
+# Assign Access endpoint and every /inventory endpoint.
 #
-# Rules (30 Nov 2026 — the warehouse/store mapping decides the stores):
-#   Bisleri Inventory Operator : no warehouses are assigned (8 Dec 2026). Sees every warehouse and
-#                                picks the one he enters stock for; the stores offered are those
-#                                mapped to that warehouse. Sees every line, edits only his own.
-#   Blinkit Inventory Viewer   : exactly 1 Blinkit store. Sees that store's stock
-#                                from every warehouse mapped to it.
-#   IT Admin                   : sees everything; entry is checked against the mapping too.
+# Rules (10 Dec 2026 — warehouse level only; the Blinkit store is no longer used):
+#   Bisleri Inventory Operator : assigned one or more BIPL warehouses (Bisleri assigns one per user
+#                                for now). Enters and sees stock of those warehouses only; the
+#                                warehouse follows the login. Any operator of a warehouse can edit
+#                                or withdraw that warehouse's lines.
+#   Blinkit Inventory Viewer   : no store and no warehouse assignment; sees the stock of every
+#                                warehouse (read-only).
+#   IT Admin                   : sees everything; can try the entry page but cannot submit.
+# The tables blinkit_store_master, warehouse_store_mapping and inventory_viewer_stores are kept
+# but nothing here reads or writes them any more.
 from typing import Iterable, Optional
 
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.models import UsersMaster, LocationMaster
-from app.models.inventory import (
-    BlinkitStoreMaster, WarehouseStoreMapping, InventoryOperatorWarehouse, InventoryViewerStore,
-)
+from app.models.inventory import InventoryOperatorWarehouse
 from app.utils.roles import normalize_roles, INVENTORY_OPERATOR, INVENTORY_VIEWER
 
 
-def mapped_stores(db: Session, warehouses: Iterable[str]) -> list:
-    wh = list(warehouses)
-    if not wh:
-        return []
-    return sorted({s for (s,) in db.query(WarehouseStoreMapping.store_code)
-                   .filter(WarehouseStoreMapping.warehouse_code.in_(wh)).all()})
-
-
-def mapped_warehouses(db: Session, store_code: Optional[str]) -> list:
-    if not store_code:
-        return []
-    return sorted({w for (w,) in db.query(WarehouseStoreMapping.warehouse_code)
-                   .filter(WarehouseStoreMapping.store_code == store_code).all()})
-
-
 def get_access(db: Session, username: str) -> dict:
-    """What is stored for the user (warehouses / store_code) plus what follows
-    from the mapping (derived_stores for an operator, derived_warehouses for a viewer)."""
+    """The warehouses stored for the user (operators only; empty for everyone else)."""
     warehouses = [w for (w,) in db.query(InventoryOperatorWarehouse.warehouse_code)
                   .filter(InventoryOperatorWarehouse.username == username)
                   .order_by(InventoryOperatorWarehouse.warehouse_code).all()]
-    st = db.query(InventoryViewerStore).filter(InventoryViewerStore.username == username).first()
-    store_code = st.store_code if st else None
-    return {"warehouses": warehouses, "store_code": store_code,
-            "derived_stores": mapped_stores(db, warehouses),
-            "derived_warehouses": mapped_warehouses(db, store_code)}
+    return {"warehouses": warehouses}
 
 
 def set_access(db: Session, username: str, role_string: Optional[str],
-               warehouses: Optional[Iterable[str]], store_code: Optional[str]) -> None:
-    """Validate and REPLACE a user's portal mapping (no commit here).
-    Users without a portal role simply have their mapping cleared."""
+               warehouses: Optional[Iterable[str]], store_code: Optional[str] = None) -> None:
+    """Validate and REPLACE a user's portal assignment (no commit here).
+    An operator needs at least one warehouse; other users have none (their rows are cleared).
+    store_code is accepted for older clients and ignored."""
     roles = set(normalize_roles(role_string))
-    is_op, is_viewer = INVENTORY_OPERATOR in roles, INVENTORY_VIEWER in roles
-    wh = sorted({(w or "").strip() for w in (warehouses or []) if (w or "").strip()})
-    sc = (store_code or "").strip().upper() or None
+    is_op = INVENTORY_OPERATOR in roles
+    wh = sorted({(w or "").strip().upper() for w in (warehouses or []) if (w or "").strip()})
 
-    # An operator needs no warehouse assignment any more: anything sent is ignored and the old
-    # rows in inventory_operator_warehouses are left alone (the table is kept, no longer used).
-    if is_viewer:
-        if not sc:
-            raise HTTPException(status_code=400, detail="Blinkit store is required for a Blinkit Inventory Viewer.")
-        store = db.query(BlinkitStoreMaster).filter(BlinkitStoreMaster.store_code == sc).first()
-        if not store:
-            raise HTTPException(status_code=400, detail=f"Unknown Blinkit store: {sc}")
+    if is_op:
+        if not wh:
+            raise HTTPException(status_code=400, detail="Select the warehouse for this Bisleri Inventory Operator.")
+        known = {c for (c,) in db.query(LocationMaster.warehouse_code)
+                 .filter(LocationMaster.warehouse_code.in_(wh)).all()}
+        bad = [c for c in wh if c not in known]
+        if bad:
+            raise HTTPException(status_code=400, detail=f"Unknown warehouse: {', '.join(bad)}")
 
-    db.query(InventoryViewerStore).filter(InventoryViewerStore.username == username).delete()
-    if is_viewer:
-        db.add(InventoryViewerStore(username=username, store_code=sc))
+    db.query(InventoryOperatorWarehouse).filter(InventoryOperatorWarehouse.username == username).delete()
+    if is_op:
+        for c in wh:
+            db.add(InventoryOperatorWarehouse(username=username, warehouse_code=c))
 
 
 def user_scope(db: Session, user: UsersMaster) -> dict:
     """What the signed-in user may see and enter.
 
-    warehouses / stores : None = no limit on what they can SEE (IT Admin).
-    pairs               : the (warehouse, store) pairs a new line may use — always
-                          taken from the mapping table.
-    all_warehouses      : a viewer sees his store's stock from every warehouse.
+    kind       : 'admin' | 'operator' | 'viewer'
+    warehouses : None = every warehouse; otherwise the set of warehouses the user is limited to
+                 (an operator's assigned warehouses — an empty set means none assigned yet).
     """
     roles = set(normalize_roles(user.role))
-    rows = db.query(WarehouseStoreMapping.warehouse_code, WarehouseStoreMapping.store_code).all()
     if "itadmin" in roles:
-        return {"kind": "admin", "warehouses": None, "stores": None,
-                "pairs": {(w, s) for (w, s) in rows}, "all_warehouses": False}
-    acc = get_access(db, user.username)
+        return {"kind": "admin", "warehouses": None}
     if INVENTORY_OPERATOR in roles:
-        # no limit on warehouses or stores he can SEE; a new line must still use a mapped pair
-        return {"kind": "operator", "warehouses": None, "stores": None,
-                "pairs": {(w, s) for (w, s) in rows}, "all_warehouses": False}
+        return {"kind": "operator", "warehouses": set(get_access(db, user.username)["warehouses"])}
     if INVENTORY_VIEWER in roles:
-        sc = acc["store_code"]
-        return {"kind": "viewer", "warehouses": set(acc["derived_warehouses"]),
-                "stores": {sc} if sc else set(),
-                "pairs": set(), "all_warehouses": True}
+        return {"kind": "viewer", "warehouses": None}
     raise HTTPException(status_code=403, detail="You do not have access to the Inventory Portal")

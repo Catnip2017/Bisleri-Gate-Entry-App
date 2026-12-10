@@ -221,8 +221,7 @@ export default function RegisterScreen() {
         ...(form.email?.trim() && { email: form.email.trim() }),
         ...(form.phone_number?.trim() && { phone_number: form.phone_number.trim() }),
         ...(needsInv && {
-          inventory_warehouses: [],
-          store_code: roles.includes(INV_VIEWER) ? invScope.store_code : null,
+          inventory_warehouses: roles.includes(INV_OPERATOR) ? invScope.warehouses : [],
         }),
       };
       const res = await adminAPI.registerUser(payload);
@@ -282,8 +281,11 @@ export default function RegisterScreen() {
     ...(needsGP ? [['Department', form.department || '—']] : []),
     ...((needsGuardGPLoc || needsGP) ? [['Gate Pass Locations', gpLocSelections.map(g => g.location_code).join(', ') || '—']] : []),
     ...(needsCP ? [['Co Packer location', form.copackerLocation || '—']] : []),
-    ...(roles.includes(INV_VIEWER) ? [['Blinkit store', invScope.store_code || '—']] : []),
-    ...(roles.includes(INV_OPERATOR) ? [['Inventory warehouses', 'All (chosen per entry)']] : []),
+    ...(roles.includes(INV_OPERATOR) ? [['Inventory warehouse(s)', invScope.warehouses.map((c) => {
+      const w = warehouses.find((x) => x.warehouse_code === c);
+      return w && w.warehouse_name ? `${c} — ${w.warehouse_name}` : c;
+    }).join('; ') || '—']] : []),
+    ...(roles.includes(INV_VIEWER) ? [['Inventory view', 'All warehouses (read-only)']] : []),
   ];
 
   return (

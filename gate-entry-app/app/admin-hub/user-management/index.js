@@ -24,7 +24,6 @@ import RegisterScreen from '../../admin/screens/RegisterScreen';
 import ResetPasswordScreen from '../../admin/screens/ResetPasswordScreen';
 import UsersListScreen from '../../admin/screens/UsersListScreen';
 import SecurityScreen from '../../admin/screens/SecurityScreen';
-import WarehouseStoresScreen from '../../admin/screens/WarehouseStoresScreen';
 import { adminAPI, securityAPI } from '../../../services/api';
 
 import styles from './UserManagementStyles';
@@ -36,8 +35,9 @@ import styles from './UserManagementStyles';
 // 25 Nov 2026: 'Users' (full list with filters) added first; clicking a
 // row opens that user in Assign Access.
 // 26 Nov 2026: 'Security' — dormant-account alerts, audit trail, settings.
-// 30 Nov 2026: 'Warehouse & Stores' — which warehouse serves which Blinkit store (Inventory Portal).
-const TABS = ['Users', 'Assign Access', 'Register User', 'Reset Password', 'Warehouse & Stores', 'Security'];
+// 10 Dec 2026: the 'Warehouse & Stores' screen is no longer used (the Inventory Portal has no Blinkit store);
+// WarehouseStoresScreen.js and its tables are kept, just not shown.
+const TABS = ['Users', 'Assign Access', 'Register User', 'Reset Password', 'Security'];
 
 export default function UserManagementScreen() {
   const router = useRouter();
@@ -106,8 +106,6 @@ export default function UserManagementScreen() {
         return <RegisterScreen />;
       case 'Reset Password':
         return <ResetPasswordScreen />;
-      case 'Warehouse & Stores':
-        return <WarehouseStoresScreen />;
       case 'Security':
         return <SecurityScreen onOpenUser={openByUsername} onAlertCount={setAlertCount} />;
       default:

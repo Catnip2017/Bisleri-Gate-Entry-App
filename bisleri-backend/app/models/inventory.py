@@ -1,5 +1,7 @@
 # app/models/inventory.py - Blinkit Inventory Portal (26 Nov 2026; tables renamed
 # and warehouse/store mapping added 30 Nov 2026 so names read clearly in the DB).
+# 10 Dec 2026: entries are per warehouse (store_code dropped). The store master, the mapping and the
+# viewer-store tables below are kept but UNUSED.
 #
 #   blinkit_store_master          Blinkit stores, keyed by the store code Bisleri keeps
 #   warehouse_store_mapping       which BIPL warehouse serves which Blinkit store (many-to-many)
@@ -66,18 +68,17 @@ class InventoryEntry(Base):
     __table_args__ = (
         CheckConstraint("quantity > 0", name="ck_inventory_entries_quantity_positive"),
         Index("ix_inventory_entries_date_wh", "inv_date", "warehouse_code"),
-        Index("ix_inventory_entries_store_date", "store_code", "inv_date"),
+        Index("ix_inventory_entries_date_wh_sku", "inv_date", "warehouse_code", "sku_code"),
     )
 
     id = Column(_BigId, primary_key=True, autoincrement=True)
     submission_id = Column(_BigId, ForeignKey("inventory_submissions.id"), nullable=False, index=True)
     inv_date = Column(Date, nullable=False)
-    store_code = Column(String(50), ForeignKey("blinkit_store_master.store_code"), nullable=False)
     warehouse_code = Column(String(50), ForeignKey("location_master.warehouse_code"), nullable=False)
     warehouse_name = Column(String(255), nullable=True)     # copied from location_master on save
     sku_code = Column(String(255), ForeignKey("item_master.item_number"), nullable=False)  # = item_number
     sku_name = Column(String(255), nullable=True)           # copy of item_master.product_name
-    quantity = Column(Integer, nullable=False)              # cases, whole number
+    quantity = Column(Integer, nullable=False)              # cases / jars, whole number
     product_batch_no = Column(String(100), nullable=True)   # the product's batch (optional)
     mfg_date = Column(Date, nullable=True)
     created_by = Column(String(50), nullable=False)

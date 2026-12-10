@@ -6,15 +6,16 @@
 //   Bisleri Inventory Operator : Dashboard · Inventory Entry · Inventory View · Inventory History
 //   Blinkit Inventory Viewer   : Inventory View · Inventory History
 //   IT Admin (Admin Hub tile)  : a switch at the top - 'Bisleri Operator' layout (all four pages) or
-//                                'Blinkit Viewer' layout (View + History, with a 'Preview store' picker).
+//                                'Blinkit Viewer' layout (View + History).
 //                                All data is shown; Entry can be tried but nothing is saved.
 //
 // All scope rules live on the server (/inventory/*): the screen only shows
-// what the API returns. Rules mirrored here for instant feedback: date today
-// or later, whole cases >= 1, mapped Blinkit store / warehouse, SKU (item
-// number) from item_master. The warehouse name is saved with each line.
-// Saved lines can be edited / withdrawn by the operator (reason required, every change kept in the
-// line's history); a repeat of date + store + warehouse + SKU asks first (30 Nov 2026).
+// what the API returns. Rules mirrored here for instant feedback (10 Dec 2026): date is always
+// today, whole Cases/Jars >= 1, the operator's own warehouse (one = fixed label, several = pick),
+// SKU from item_master. There is no Blinkit store on any screen. Saved lines can be edited /
+// withdrawn by any operator of the same warehouse (reason required, every change kept in the line's
+// history). A SKU added again the same day is a new line: a pop-up shows the saved quantity and the
+// new total first, and the quantities add up. Blinkit sees one summed row per warehouse + SKU + date.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, ScrollView, ActivityIndicator, Platform, Modal,
@@ -225,72 +226,75 @@ function Check({ on, onPress, label, sub }) {
   );
 }
 
+// Warehouse: one warehouse -> a fixed label (nothing to pick); several -> a picker of the user's own list.
+function WarehouseField({ options, value, onChange, error, z }) {
+  if (options.length <= 1) {
+    const o = options[0];
+    return (
+      <Field title="BIPL warehouse" z={z} minWidth={220}>
+        <View style={[inputStyle(false), { justifyContent: 'center', backgroundColor: '#F4F7F6' }]}>
+          <Text style={{ fontSize: 14, color: C.text, fontWeight: '600' }} numberOfLines={1}>{o ? o.label : 'No warehouse assigned'}</Text>
+        </View>
+        {error ? <Text style={{ color: C.red, fontSize: 12 }}>{error}</Text> : null}
+      </Field>
+    );
+  }
+  return (
+    <Field title="BIPL warehouse *" z={z} minWidth={220}>
+      <SearchSelect name="BIPL warehouse" options={options} value={value} onChange={onChange} placeholder="Select warehouse" error={error} />
+      {error ? <Text style={{ color: C.red, fontSize: 12 }}>{error}</Text> : null}
+    </Field>
+  );
+}
+
+// Date: always today (server enforced), shown as read-only text.
+function TodayField({ date }) {
+  return (
+    <Field title="Date" minWidth={160} flex={0.8}>
+      <View style={[inputStyle(false), { justifyContent: 'center', backgroundColor: '#F4F7F6' }]}>
+        <Text style={{ fontSize: 14, color: C.text, fontWeight: '600' }}>{ddmmyyyy(date)}</Text>
+      </View>
+    </Field>
+  );
+}
+
 // One editor for both an unsaved line (no reason) and a saved line (reason required).
 function LineForm({ initial, lookups, saved, onSubmit, onCancel, submitLabel }) {
-  const today = lookups.today;
-  const pairs = lookups.pairs || [];
-  const storesOf = (wh) => pairs.filter((p) => p.warehouse_code === wh).map((p) => p.store_code);
-  const whsOf = (st) => pairs.filter((p) => p.store_code === st).map((p) => p.warehouse_code);
   const fmtWh = (w) => ({ value: w.code, label: w.name ? `${w.code} — ${w.name}` : w.code });
   const [f, setF] = useState({
-    inv_date: initial.inv_date, store_code: initial.store_code, warehouse_code: initial.warehouse_code,
+    inv_date: initial.inv_date, warehouse_code: initial.warehouse_code,
     sku: initial.sku_code ? { code: initial.sku_code, name: initial.sku_name || '' } : null,
     quantity: String(initial.quantity ?? ''), batch_no: initial.batch_no || '', mfg_date: initial.mfg_date || null,
   });
   const [reason, setReason] = useState('');
   const [fErr, setFErr] = useState({});
   const [msg, setMsg] = useState('');
-  const [warn, setWarn] = useState(null);      // server says: same date + store + warehouse + SKU already saved
   const [busy, setBusy] = useState(false);
-  const set = (k, v) => { setF((x) => ({ ...x, [k]: v })); setFErr((e) => ({ ...e, [k]: null })); setWarn(null); setMsg(''); };
+  const set = (k, v) => { setF((x) => ({ ...x, [k]: v })); setFErr((e) => ({ ...e, [k]: null })); setMsg(''); };
   const withCurrent = (opts, code) => (code && !opts.some((o) => o.value === code) ? [...opts, { value: code, label: code }] : opts);
-  const [allWh, setAllWh] = useState(false);     // false = only warehouses that have a store mapped
-  const whOptions = withCurrent(
-    lookups.warehouses.filter((w) => (allWh || w.mapped) && (!f.store_code || whsOf(f.store_code).includes(w.code))).map(fmtWh), f.warehouse_code);
-  const storeOptions = withCurrent(
-    lookups.stores.filter((c) => !f.warehouse_code || storesOf(f.warehouse_code).includes(c.code)).map((c) => ({ value: c.code, label: c.label })),
-    f.store_code);
-  const pickWarehouse = (v) => setF((x) => {
-    if (!v) return { ...x, warehouse_code: null };      // cleared: leave the store as it is
-    const ok = storesOf(v);
-    return { ...x, warehouse_code: v, store_code: x.store_code && ok.includes(x.store_code) ? x.store_code : (ok.length === 1 ? ok[0] : null) };
-  });
-  const pickStore = (v) => setF((x) => {
-    if (!v) return { ...x, store_code: null };
-    const ok = whsOf(v);
-    return { ...x, store_code: v, warehouse_code: x.warehouse_code && ok.includes(x.warehouse_code) ? x.warehouse_code : (ok.length === 1 ? ok[0] : null) };
-  });
+  const whOptions = withCurrent(lookups.warehouses.map(fmtWh), f.warehouse_code);
 
   const validate = () => {
     const e = {};
-    if (!f.inv_date) e.inv_date = 'Pick a date';
-    else if (f.inv_date !== initial.inv_date && f.inv_date < today) e.inv_date = 'Past dates are not allowed';
-    if (!f.store_code) e.store_code = 'Pick a store';
     if (!f.warehouse_code) e.warehouse_code = 'Pick a warehouse';
-    const pairChanged = !saved || f.store_code !== initial.store_code || f.warehouse_code !== initial.warehouse_code;
-    if (f.store_code && f.warehouse_code && pairChanged
-      && !pairs.some((p) => p.warehouse_code === f.warehouse_code && p.store_code === f.store_code)) {
-      e.warehouse_code = 'This warehouse does not serve the selected store';
-    }
     if (!f.sku) e.sku = 'Pick a SKU';
-    if (!/^\d+$/.test(String(f.quantity)) || Number(f.quantity) < 1) e.quantity = 'Whole cases, 1 or more';
+    if (!/^\d+$/.test(String(f.quantity)) || Number(f.quantity) < 1) e.quantity = 'Whole number, 1 or more';
     if (f.mfg_date && f.inv_date && f.mfg_date > f.inv_date) e.mfg_date = 'Must not be after the date';
     if (saved && reason.trim().length < 3) e.reason = 'Please give a reason (at least 3 characters)';
     setFErr(e);
     return Object.keys(e).length === 0;
   };
-  const go = async (allow = false) => {
+  const go = async () => {
     if (!validate()) return;
     setBusy(true); setMsg('');
     try {
       await onSubmit({
-        inv_date: f.inv_date, store_code: f.store_code, warehouse_code: f.warehouse_code,
+        inv_date: f.inv_date, warehouse_code: f.warehouse_code,
         sku_code: f.sku.code, sku_name: f.sku.name, quantity: Number(f.quantity),
         batch_no: f.batch_no.trim() || null, mfg_date: f.mfg_date || null,
-      }, reason.trim(), allow);
+      }, reason.trim());
     } catch (e) {
-      if (e?.response?.status === 409) setWarn(errDetail(e));
-      else setMsg(errDetail(e).message || 'Could not save');
+      setMsg(errDetail(e).message || 'Could not save');
       setBusy(false);
     }
   };
@@ -301,41 +305,28 @@ function LineForm({ initial, lookups, saved, onSubmit, onCancel, submitLabel }) 
       footer={(
         <>
           <Btn label="Cancel" kind="outline" onPress={onCancel} disabled={busy} small />
-          <Btn label={warn ? 'Save anyway' : (submitLabel || 'Save')} icon="check" onPress={() => go(!!warn)} busy={busy} small testID="inv-edit-save" />
+          <Btn label={submitLabel || 'Save'} icon="check" onPress={go} busy={busy} small testID="inv-edit-save" />
         </>
       )}
     >
       {saved ? (
         <Text style={{ fontSize: 12.5, color: C.sub, marginBottom: 10 }}>
-          The old and the new value are kept in the line's history together with your reason.
+          The old and the new value are kept in the line's history together with your reason. The date of a saved line cannot be changed.
         </Text>
       ) : null}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12, zIndex: 30 }}>
-        <Field title="Date *" minWidth={150} flex={0.8}>
-          <DateField value={dateOf(f.inv_date)} minDate={dateOf(initial.inv_date && initial.inv_date < today ? initial.inv_date : today)} onChange={(d) => set('inv_date', isoOf(d))} />
-          {err('inv_date')}
-        </Field>
-        <Field title="BIPL warehouse *" z={40} minWidth={220}>
-          <SearchSelect clearable name="BIPL warehouse" options={whOptions} value={f.warehouse_code} onChange={(v) => { pickWarehouse(v); setFErr((x) => ({ ...x, store_code: null, warehouse_code: null })); }} placeholder="Select warehouse" error={fErr.warehouse_code} />
-          <TouchableOpacity onPress={() => setAllWh((v) => !v)} accessibilityRole="button" accessibilityLabel="Switch warehouse list"
-            style={{ marginTop: 4 }}>
-            <Text style={{ fontSize: 12, color: C.green, fontWeight: '600' }}>{allWh ? 'Showing all warehouses · show mapped only' : 'Showing mapped warehouses · show all'}</Text>
-          </TouchableOpacity>
-          {err('warehouse_code')}
-        </Field>
-        <Field title="Blinkit store *" z={39} minWidth={220}>
-          <SearchSelect clearable name="Blinkit store" options={storeOptions} value={f.store_code} onChange={(v) => { pickStore(v); setFErr((x) => ({ ...x, store_code: null, warehouse_code: null })); }} placeholder="Select store" error={fErr.store_code} />
-          {err('store_code')}
-        </Field>
+        <TodayField date={f.inv_date} />
+        <WarehouseField options={whOptions} value={f.warehouse_code} z={40}
+          onChange={(v) => set('warehouse_code', v)} error={fErr.warehouse_code} />
       </View>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12, marginTop: 12, zIndex: 20 }}>
         <Field title="SKU *" flex={2} minWidth={260} z={38}>
           <SkuPicker value={f.sku} onChange={(r) => set('sku', r)} error={fErr.sku} />
           {err('sku')}
         </Field>
-        <Field title="Cases *" minWidth={100} flex={0.5}>
+        <Field title="Cases/Jars *" minWidth={110} flex={0.5}>
           <TextInput value={String(f.quantity)} onChangeText={(v) => set('quantity', v.replace(/[^0-9]/g, ''))} keyboardType="number-pad"
-            style={inputStyle(fErr.quantity)} accessibilityLabel="Quantity (cases)" />
+            style={inputStyle(fErr.quantity)} accessibilityLabel="Quantity (cases/jars)" />
           {err('quantity')}
         </Field>
       </View>
@@ -357,15 +348,6 @@ function LineForm({ initial, lookups, saved, onSubmit, onCancel, submitLabel }) 
           {err('reason')}
         </View>
       ) : null}
-      {warn ? (
-        <View style={{ marginTop: 12, backgroundColor: '#FFF8E6', borderColor: '#F3D58A', borderWidth: 1, borderRadius: 10, padding: 10 }}>
-          <Text style={{ color: '#7A5A00', fontSize: 13, fontWeight: '700' }}>{warn.message}</Text>
-          {(warn.duplicates || []).map((d) => (
-            <Text key={d.id} style={{ color: '#7A5A00', fontSize: 12.5 }}>Already saved: {d.quantity} case(s) by {d.created_by}</Text>
-          ))}
-          <Text style={{ color: '#7A5A00', fontSize: 12.5, marginTop: 2 }}>Saving anyway counts both lines. Press "Save anyway" to continue.</Text>
-        </View>
-      ) : null}
       {msg ? <Text style={{ color: C.red, fontSize: 13, marginTop: 10 }}>{msg}</Text> : null}
     </Overlay>
   );
@@ -373,16 +355,15 @@ function LineForm({ initial, lookups, saved, onSubmit, onCancel, submitLabel }) 
 
 function EditSavedDialog({ row, lookups, onClose, onSaved }) {
   const initial = {
-    inv_date: row.inv_date, store_code: row.store_code, warehouse_code: row.warehouse_code,
+    inv_date: row.inv_date, warehouse_code: row.warehouse_code,
     sku_code: row.sku_code, sku_name: row.sku_name, quantity: row.quantity, batch_no: row.batch_no, mfg_date: row.mfg_date,
   };
-  const submit = async (v, reason, allow) => {
+  const submit = async (v, reason) => {
     const body = { reason };
-    ['inv_date', 'store_code', 'warehouse_code', 'sku_code', 'quantity'].forEach((k) => { if (String(v[k]) !== String(initial[k])) body[k] = v[k]; });
+    ['warehouse_code', 'sku_code', 'quantity'].forEach((k) => { if (String(v[k]) !== String(initial[k])) body[k] = v[k]; });
     if ((v.batch_no || '') !== (initial.batch_no || '')) body.batch_no = v.batch_no || '';
     if ((v.mfg_date || '') !== (initial.mfg_date || '')) body.mfg_date = v.mfg_date || '';
     if (Object.keys(body).length === 1) throw failMsg('Nothing was changed');
-    if (allow) body.allow_duplicate = true;
     await inventoryAPI.editEntry(row.id, body);
     onSaved('Line updated. The change is recorded in its history.');
   };
@@ -410,50 +391,38 @@ function ReasonDialog({ title, text, confirmText, onConfirm, onClose }) {
   );
 }
 
-// Shown before Submit All when a line repeats date + store + warehouse + SKU of saved stock
-// (or of another line in the list). Ticked = save it anyway; untick to leave it out.
-function DuplicateDialog({ items, onCancel, onConfirm, total }) {
-  const [keep, setKeep] = useState(() => new Set(items.map((d) => d.index)));
-  const toggle = (i) => setKeep((k) => { const n = new Set(k); if (n.has(i)) n.delete(i); else n.add(i); return n; });
-  const others = total - items.length;
+// Shown before Submit All when a line adds to stock already saved today for the same warehouse + SKU
+// (or repeats in this list). Nothing is overwritten: each line is saved separately and the totals add up.
+function AddUpDialog({ items, onCancel, onConfirm }) {
   return (
     <Overlay
-      title={`${items.length} repeated line(s)`} onClose={onCancel} width={760}
+      title="Already saved today" onClose={onCancel} width={720}
       footer={(
         <>
           <Btn label="Cancel" kind="outline" onPress={onCancel} small />
-          <Btn label={`Continue — save ${keep.size + others} line(s)`} icon="cloud-upload" onPress={() => onConfirm(keep)} disabled={keep.size + others === 0} small testID="inv-dup-ok" />
+          <Btn label="Add anyway" icon="cloud-upload" onPress={onConfirm} small testID="inv-dup-ok" />
         </>
       )}
     >
       <View style={{ backgroundColor: '#FFF8E6', borderColor: '#F3D58A', borderWidth: 1, borderRadius: 10, padding: 10, marginBottom: 10 }}>
         <Text style={{ color: '#7A5A00', fontSize: 13 }}>
-          Stock is held on a date. These lines repeat a date, store, warehouse and SKU that is already saved, or appears more than once in your list. If you save them, the cases are added together.
-          Ticked lines are saved; untick a line to leave it out (it stays in your list).
+          {items.length === 1 ? 'This SKU already has' : `${items.length} SKUs already have`} stock for the same warehouse and date.
+          If you continue, your lines are added on top of it (nothing is overwritten) and the quantities add up.
         </Text>
-      </View>
-      <View style={{ flexDirection: 'row', gap: 10, marginBottom: 8 }}>
-        <Btn label="Tick all" kind="outline" small onPress={() => setKeep(new Set(items.map((d) => d.index)))} />
-        <Btn label="Untick all" kind="outline" small onPress={() => setKeep(new Set())} />
       </View>
       {items.map((d) => (
         <View key={d.index} style={{ paddingVertical: 9, borderTopWidth: 1, borderTopColor: '#EEF3F1' }}>
-          <Check
-            on={keep.has(d.index)} onPress={() => toggle(d.index)}
-            label={`Line ${d.index + 1}: ${ddmmyyyy(d.inv_date)} · ${d.store_code}${d.store_name ? ` ${d.store_name}` : ''} · ${d.warehouse_code} · ${d.sku_name} — ${d.quantity} case(s)`}
-            sub={(
-              <View style={{ marginTop: 2 }}>
-                {d.saved.map((s) => (
-                  <Text key={s.id} style={{ fontSize: 12, color: '#7A5A00' }}>
-                    Already saved: {s.quantity} case(s) by {s.created_by} on {stamp(s.created_at)}{s.batch_no ? ` · batch ${s.batch_no}` : ''}
-                  </Text>
-                ))}
-                {d.also_in_list.length ? (
-                  <Text style={{ fontSize: 12, color: '#7A5A00' }}>Also in this list: line {d.also_in_list.map((n) => n + 1).join(', ')}</Text>
-                ) : null}
-              </View>
-            )}
-          />
+          <Text style={{ fontSize: 13.5, fontWeight: '700', color: C.text }}>
+            {d.warehouse_code}{d.warehouse_name ? ` · ${d.warehouse_name}` : ''} · {d.sku_name}
+          </Text>
+          <Text style={{ fontSize: 13, color: '#2B3A42', marginTop: 2 }}>
+            Already saved today: <Text style={{ fontWeight: '700' }}>{(d.saved_total || 0).toLocaleString('en-IN')}</Text>
+            {' · '}Adding now: <Text style={{ fontWeight: '700' }}>{Number(d.quantity).toLocaleString('en-IN')}</Text>
+            {' · '}New total: <Text style={{ fontWeight: '700', color: C.green }}>{(d.total_after || 0).toLocaleString('en-IN')}</Text>
+          </Text>
+          {d.also_in_list && d.also_in_list.length ? (
+            <Text style={{ fontSize: 12, color: '#7A5A00', marginTop: 2 }}>Also in this list: line {d.also_in_list.map((n) => n + 1).join(', ')}</Text>
+          ) : null}
         </View>
       ))}
     </Overlay>
@@ -476,12 +445,17 @@ function HistoryDialog({ row, onClose }) {
   return (
     <Overlay title="Line history" onClose={onClose} width={620} footer={<Btn label="Close" kind="outline" onPress={onClose} small />}>
       <Text style={{ fontSize: 13, color: C.text, fontWeight: '600' }}>
-        {ddmmyyyy(row.inv_date)} · {row.store_code} · {row.warehouse_code} · {row.sku_name}
+        {ddmmyyyy(row.inv_date)} · {row.warehouse_code} · {row.sku_name}
       </Text>
       {err ? <Text style={{ color: C.red, marginTop: 8 }}>{err}</Text> : null}
       {!data && !err ? <ActivityIndicator style={{ margin: 16 }} color={C.green} /> : null}
       {data ? (
         <View style={{ marginTop: 10, gap: 10 }}>
+          {data.added_note ? (
+            <View style={{ borderWidth: 1, borderColor: '#F3D58A', backgroundColor: '#FFF8E6', borderRadius: 10, padding: 10 }}>
+              <Text style={{ fontSize: 12.5, color: '#7A5A00' }}>{data.added_note}</Text>
+            </View>
+          ) : null}
           {data.events.length === 0 ? <Text style={{ color: C.muted, fontSize: 13 }}>This line has not been changed.</Text> : null}
           {data.events.map((ev) => (
             <View key={ev.change_ref} style={{ borderWidth: 1, borderColor: C.border, borderRadius: 10, padding: 10, backgroundColor: ev.action === 'withdraw' ? '#FDF3F3' : '#F7FBF9' }}>
@@ -527,10 +501,10 @@ function SkuSummary({ params, active, viewer, reloadKey }) {
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 8 }}>
         <MaterialIcons name="inventory-2" size={20} color={C.green} />
         <Text style={{ fontSize: 16, fontWeight: '700', color: C.text, flex: 1 }}>
-          Cases by SKU
+          Cases/Jars by SKU
           {data && data.on_date ? <Text style={{ color: C.sub, fontWeight: '400', fontSize: 13.5 }}>  ·  stock held on {ddmmyyyy(data.on_date)}</Text> : null}
         </Text>
-        {data ? <Text style={{ fontSize: 15, fontWeight: '800', color: C.green }}>{data.total_cases.toLocaleString('en-IN')} cases</Text> : null}
+        {data ? <Text style={{ fontSize: 15, fontWeight: '800', color: C.green }}>{data.total_cases.toLocaleString('en-IN')} cases/jars</Text> : null}
       </View>
       {data && data.dates.length > 1 ? (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 8 }}>
@@ -569,7 +543,8 @@ function SkuSummary({ params, active, viewer, reloadKey }) {
 }
 
 // ── Dashboard (operator) ─────────────────────────────────────────────────────
-function DashboardPage({ user, onGo, active, admin }) {
+function DashboardPage({ user, lookups, onGo, active, admin }) {
+  const whText = (lookups?.warehouses || []).map((w) => (w.name ? `${w.code} — ${w.name}` : w.code)).join('; ');
   const [d, setD] = useState(null);
   const [err, setErr] = useState('');
   const load = useCallback(async () => {
@@ -586,7 +561,9 @@ function DashboardPage({ user, onGo, active, admin }) {
         <View style={{ flex: 1, minWidth: 220 }}>
           <Text style={{ fontSize: 20, fontWeight: '800', color: C.deep }}>Welcome{user?.firstName ? `, ${user.firstName}` : ''}</Text>
           <Text style={{ fontSize: 13.5, color: C.sub, marginTop: 3 }}>
-            {admin ? "All warehouses and stores. Entry can be tried here, but IT Admin can't submit inventory." : "Record today's stock for any warehouse and the Blinkit stores mapped to it. Lines can't be edited after Submit All."}
+            {admin ? "All warehouses. Entry can be tried here, but IT Admin can't submit inventory."
+              : whText ? `Your warehouse: ${whText}. Record today's stock here. After Submit All a line can still be edited or withdrawn with a reason.`
+                : 'No warehouse is assigned to your login yet. Please ask IT Admin.'}
           </Text>
         </View>
         <Btn label="Inventory Entry" icon="add-box" onPress={() => onGo('entry')} />
@@ -597,8 +574,7 @@ function DashboardPage({ user, onGo, active, admin }) {
         <>
           <View style={{ flexDirection: 'row', gap: 12, flexWrap: 'wrap' }}>
             <Stat label="Lines today" value={d.lines_today} icon="list-alt" />
-            <Stat label="Cases today" value={d.cases_today.toLocaleString('en-IN')} icon="inventory-2" />
-            <Stat label="Stores today" value={d.stores_today} icon="storefront" />
+            <Stat label="Cases/Jars today" value={d.cases_today.toLocaleString('en-IN')} icon="inventory-2" />
             {admin ? <Stat label="Warehouses" value={d.warehouses.length} icon="warehouse" /> : null}
           </View>
         </>
@@ -612,24 +588,14 @@ let lineSeq = 1;
 
 function EntryPage({ lookups, lines, setLines, readOnly }) {
   const today = lookups.today;
-  // Warehouse/store mapping (30 Nov 2026): each list only offers what fits the other pick.
-  const pairs = lookups.pairs || [];
-  const storesOf = (wh) => pairs.filter((p) => p.warehouse_code === wh).map((p) => p.store_code);
-  const whsOf = (st) => pairs.filter((p) => p.store_code === st).map((p) => p.warehouse_code);
-  const storeName = (code) => lookups.stores.find((c) => c.code === code)?.name || '';
+  // Entry is per warehouse (10 Dec 2026): one warehouse = fixed label, several = pick from your own list.
   const whName = (code) => lookups.warehouses.find((w) => w.code === code)?.name || '';
   const fmtWh = (w) => ({ value: w.code, label: w.name ? `${w.code} — ${w.name}` : w.code });
-  const initWh = null;
-  const initStores = initWh ? storesOf(initWh) : [];
+  const whOptions = lookups.warehouses.map(fmtWh);
+  const initWh = lookups.warehouses.length === 1 ? lookups.warehouses[0].code : null;
 
-  const blank = { inv_date: today, store_code: initStores.length === 1 ? initStores[0] : null, warehouse_code: initWh, sku: null, quantity: '', batch_no: '', mfg_date: null };
+  const blank = { inv_date: today, warehouse_code: initWh, sku: null, quantity: '', batch_no: '', mfg_date: null };
   const [form, setForm] = useState(blank);
-  const [allWh, setAllWh] = useState(false);     // false = only warehouses that have a store mapped
-  const whOptions = lookups.warehouses
-    .filter((w) => (allWh || w.mapped) && (!form.store_code || whsOf(form.store_code).includes(w.code))).map(fmtWh);
-  const storeOptions = lookups.stores
-    .filter((c) => !form.warehouse_code || storesOf(form.warehouse_code).includes(c.code))
-    .map((c) => ({ value: c.code, label: c.label }));
   const [fErr, setFErr] = useState({});
   const [upload, setUpload] = useState(null);   // { file_name, total_rows, valid, errors }
   const [checking, setChecking] = useState(false);
@@ -638,46 +604,24 @@ function EntryPage({ lookups, lines, setLines, readOnly }) {
   const [tplGuidedBusy, setTplGuidedBusy] = useState(false);
   const [showErrors, setShowErrors] = useState(true);
   const [editLine, setEditLine] = useState(null);     // unsaved line being edited
-  const [dupItems, setDupItems] = useState(null);      // repeated lines found before Submit All
+  const [dupItems, setDupItems] = useState(null);      // lines that add to stock already saved today
   const fileRef = useRef(null);
   const set = (k, v) => { setForm((f) => ({ ...f, [k]: v })); setFErr((e) => ({ ...e, [k]: null })); };
-  // Picking one side keeps the other only if the pair is mapped; a single match is filled in.
-  const pickWarehouse = (v) => setForm((f) => {
-    if (!v) return { ...f, warehouse_code: null };
-    const ok = storesOf(v);
-    const store = f.store_code && ok.includes(f.store_code) ? f.store_code : (ok.length === 1 ? ok[0] : null);
-    return { ...f, warehouse_code: v, store_code: store };
-  });
-  const pickStore = (v) => setForm((f) => {
-    if (!v) return { ...f, store_code: null };
-    const ok = whsOf(v);
-    const wh = f.warehouse_code && ok.includes(f.warehouse_code) ? f.warehouse_code : (ok.length === 1 ? ok[0] : null);
-    return { ...f, store_code: v, warehouse_code: wh };
-  });
-
   const addLine = () => {
     const e = {};
-    if (!form.inv_date) e.inv_date = 'Pick a date';
-    else if (form.inv_date < today) e.inv_date = 'Past dates are not allowed';
-    if (!form.store_code) e.store_code = 'Pick a store';
-    if (!form.warehouse_code) e.warehouse_code = 'Pick a warehouse';
-    else if (form.store_code && !pairs.some((p) => p.warehouse_code === form.warehouse_code && p.store_code === form.store_code)) {
-      e.warehouse_code = storesOf(form.warehouse_code).length
-        ? 'This warehouse does not serve the selected store'
-        : 'No Blinkit stores are mapped to this warehouse — ask IT Admin';
-    }
+    if (!form.warehouse_code) e.warehouse_code = lookups.warehouses.length ? 'Pick a warehouse' : 'No warehouse is assigned to your login yet - ask IT Admin';
     if (!form.sku) e.sku = 'Pick a SKU';
-    if (!/^\d+$/.test(String(form.quantity)) || Number(form.quantity) < 1) e.quantity = 'Whole cases, 1 or more';
+    if (!/^\d+$/.test(String(form.quantity)) || Number(form.quantity) < 1) e.quantity = 'Whole number, 1 or more';
     if (form.mfg_date && form.inv_date && form.mfg_date > form.inv_date) e.mfg_date = 'Must not be after the date';
     setFErr(e);
     if (Object.keys(e).length) return;
     setLines((ls) => [...ls, {
-      id: lineSeq++, source: 'manual', inv_date: form.inv_date, store_code: form.store_code, store_name: storeName(form.store_code),
+      id: lineSeq++, source: 'manual', inv_date: form.inv_date,
       warehouse_code: form.warehouse_code, warehouse_name: whName(form.warehouse_code),
       sku_code: form.sku.code, sku_name: form.sku.name, quantity: Number(form.quantity),
       batch_no: form.batch_no.trim() || null, mfg_date: form.mfg_date || null,
     }]);
-    // keep date / store / warehouse for fast repeated entry
+    // keep the warehouse for fast repeated entry
     setForm((f) => ({ ...f, sku: null, quantity: '', batch_no: '', mfg_date: null }));
   };
 
@@ -719,18 +663,13 @@ function EntryPage({ lookups, lines, setLines, readOnly }) {
   };
 
   const totalCases = lines.reduce((s, l) => s + (l.quantity || 0), 0);
-  const dateSummary = () => {
-    const by = {};
-    lines.forEach((l) => { by[l.inv_date] = (by[l.inv_date] || 0) + 1; });
-    return Object.keys(by).sort().map((d) => `${by[d]} line(s) for ${ddmmyyyy(d)}`).join(', ');
-  };
   const payloadOf = (ls) => {
     const fromUpload = ls.find((l) => l.source === 'upload');
     return {
       source: fromUpload ? 'upload' : 'manual',
       file_name: fromUpload?.file_name || null,
-      lines: ls.map(({ inv_date, store_code, warehouse_code, sku_code, sku_name, quantity, batch_no, mfg_date }) => ({
-        inv_date, store_code, warehouse_code, sku_code, sku_name, quantity, batch_no, mfg_date,
+      lines: ls.map(({ inv_date, warehouse_code, sku_code, sku_name, quantity, batch_no, mfg_date }) => ({
+        inv_date, warehouse_code, sku_code, sku_name, quantity, batch_no, mfg_date,
       })),
     };
   };
@@ -745,8 +684,7 @@ function EntryPage({ lookups, lines, setLines, readOnly }) {
       const bad = new Map(res.errors.map((er) => [sendIdx[er.index], er.error]));
       setLines((ls) => ls.map((l, i) => ({ ...l, error: bad.get(i) || null })).filter((l, i) => !sendSet.has(i) || l.error));
       setUpload(null);
-      const held = lines.length - send.length;
-      showAlert('Saved', `${res.saved} line(s) saved.${res.errors.length ? ` ${res.errors.length} line(s) were not saved — see the reasons in the list.` : ''}${held ? ` ${held} repeated line(s) were left out and are still in the list.` : ''}`);
+      showAlert('Saved', `${res.saved} line(s) saved.${res.errors.length ? ` ${res.errors.length} line(s) were not saved — see the reasons in the list.` : ''}`);
     } catch (e) {
       const d = errDetail(e);
       if (Array.isArray(d.errors)) {
@@ -756,7 +694,7 @@ function EntryPage({ lookups, lines, setLines, readOnly }) {
       showAlert('Not saved', d.message || 'Could not save');
     } finally { setSubmitting(false); }
   };
-  // Ask first when a line repeats date + store + warehouse + SKU (saved stock or this list)
+  // Ask first when a line adds to today's stock already saved for the same warehouse + SKU (or repeats in this list)
   const checkAndSubmit = async () => {
     setSubmitting(true);
     try {
@@ -770,7 +708,7 @@ function EntryPage({ lookups, lines, setLines, readOnly }) {
     if (!lines.length || readOnly) return;
     confirmAction({
       title: 'Submit All',
-      message: `Save ${lines.length} line(s), ${totalCases.toLocaleString('en-IN')} case(s)?\n\nDates: ${dateSummary()}.\n\nStock is held on a date, so check the dates. After saving you can still edit or withdraw a line — every change is recorded with its reason.`,
+      message: `Save ${lines.length} line(s), ${totalCases.toLocaleString('en-IN')} case(s)/jar(s) for today (${ddmmyyyy(today)})?\n\nAfter saving you can still edit or withdraw a line — every change is recorded with its reason.`,
       confirmText: 'Submit All',
       onConfirm: checkAndSubmit,
     });
@@ -838,35 +776,19 @@ function EntryPage({ lookups, lines, setLines, readOnly }) {
       <View style={[card, { zIndex: 20 }]}>
         <Text style={{ fontSize: 16, fontWeight: '700', color: C.text, marginBottom: 12 }}>Add single line</Text>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12, zIndex: 30 }}>
-          <Field title="Date *" minWidth={160} flex={0.8}>
-            <DateField value={dateOf(form.inv_date)} minDate={dateOf(today)} onChange={(d) => set('inv_date', isoOf(d))} />
-            {fErr.inv_date ? <Text style={{ color: C.red, fontSize: 12 }}>{fErr.inv_date}</Text> : null}
-          </Field>
-          <Field title="Blinkit store *" z={40}>
-            <SearchSelect clearable name="Blinkit store" options={storeOptions} value={form.store_code} onChange={(v) => { pickStore(v); setFErr((e) => ({ ...e, store_code: null, warehouse_code: null })); }} placeholder="Select store" error={fErr.store_code} />
-            {fErr.store_code ? <Text style={{ color: C.red, fontSize: 12 }}>{fErr.store_code}</Text> : null}
-          </Field>
-          <Field title="BIPL warehouse *" z={39}>
-            <SearchSelect clearable name="BIPL warehouse" options={whOptions} value={form.warehouse_code} onChange={(v) => { pickWarehouse(v); setFErr((e) => ({ ...e, store_code: null, warehouse_code: null })); }} placeholder="Select warehouse" error={fErr.warehouse_code} />
-            <TouchableOpacity onPress={() => setAllWh((v) => !v)} accessibilityRole="button" accessibilityLabel="Switch warehouse list"
-              style={{ marginTop: 4 }}>
-              <Text style={{ fontSize: 12, color: C.green, fontWeight: '600' }}>{allWh ? 'Showing all warehouses · show mapped only' : 'Showing mapped warehouses · show all'}</Text>
-            </TouchableOpacity>
-            {fErr.warehouse_code ? <Text style={{ color: C.red, fontSize: 12 }}>{fErr.warehouse_code}</Text> : null}
-            {form.warehouse_code && !storesOf(form.warehouse_code).length ? (
-              <Text style={{ color: '#B45309', fontSize: 12, marginTop: 4 }}>No Blinkit store is mapped to this warehouse yet. Ask IT Admin to map one.</Text>
-            ) : null}
-          </Field>
+          <TodayField date={today} />
+          <WarehouseField options={whOptions} value={form.warehouse_code} z={40}
+            onChange={(v) => set('warehouse_code', v)} error={fErr.warehouse_code} />
         </View>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12, marginTop: 12, zIndex: 20 }}>
           <Field title="SKU *" flex={2} minWidth={260} z={38}>
             <SkuPicker value={form.sku} onChange={(v) => set('sku', v)} error={fErr.sku} />
             {fErr.sku ? <Text style={{ color: C.red, fontSize: 12 }}>{fErr.sku}</Text> : null}
           </Field>
-          <Field title="Quantity (cases) *" minWidth={130} flex={0.6}>
+          <Field title="Cases/Jars *" minWidth={130} flex={0.6}>
             <TextInput value={String(form.quantity)} onChangeText={(v) => set('quantity', v.replace(/[^0-9]/g, ''))}
               keyboardType="number-pad" placeholder="0" placeholderTextColor={C.muted} style={inputStyle(fErr.quantity)}
-              accessibilityLabel="Quantity (cases)" onSubmitEditing={addLine} />
+              accessibilityLabel="Quantity (cases/jars)" onSubmitEditing={addLine} />
             {fErr.quantity ? <Text style={{ color: C.red, fontSize: 12 }}>{fErr.quantity}</Text> : null}
           </Field>
           <Field title="Batch (optional)" minWidth={140} flex={0.7}>
@@ -887,7 +809,7 @@ function EntryPage({ lookups, lines, setLines, readOnly }) {
       <View style={card}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 10 }}>
           <Text style={{ fontSize: 16, fontWeight: '700', color: C.text, flex: 1 }}>
-            Lines to submit <Text style={{ color: C.sub, fontWeight: '400', fontSize: 13.5 }}>· {lines.length} line(s) · {totalCases.toLocaleString('en-IN')} case(s)</Text>
+            Lines to submit <Text style={{ color: C.sub, fontWeight: '400', fontSize: 13.5 }}>· {lines.length} line(s) · {totalCases.toLocaleString('en-IN')} cases/jars</Text>
           </Text>
           <Btn label="Clear" icon="delete-sweep" kind="danger" onPress={clearAll} disabled={!lines.length || submitting} small />
           <Btn label="Submit All" icon="cloud-upload" onPress={submitAll} disabled={!lines.length || readOnly} busy={submitting} small testID="inv-submit" />
@@ -898,14 +820,14 @@ function EntryPage({ lookups, lines, setLines, readOnly }) {
           </Text>
         ) : (
           <ScrollView horizontal contentContainerStyle={{ flexGrow: 1 }}>
-            <View style={{ minWidth: 900, flex: 1 }}>
-              <Row head cells={['Date', 'Store', 'Warehouse', 'SKU', 'Cases', 'Batch', 'Mfg. date', '']} widths={ENTRY_W} grows={ENTRY_GROW} />
+            <View style={{ minWidth: 800, flex: 1 }}>
+              <Row head cells={['Date', 'Warehouse', 'SKU', 'Cases/Jars', 'Batch', 'Mfg. date', '']} widths={ENTRY_W} grows={ENTRY_GROW} />
               {lines.map((l) => (
                 <View key={l.id}>
                   <Row
                     widths={ENTRY_W} grows={ENTRY_GROW}
                     cells={[
-                      ddmmyyyy(l.inv_date), `${l.store_code}${l.store_name ? ` · ${l.store_name}` : ''}`,
+                      ddmmyyyy(l.inv_date),
                       `${l.warehouse_code}${l.warehouse_name ? ` · ${l.warehouse_name}` : ''}`,
                       l.sku_name || '', String(l.quantity), l.batch_no || '—',
                       l.mfg_date ? ddmmyyyy(l.mfg_date) : '—',
@@ -934,28 +856,24 @@ function EntryPage({ lookups, lines, setLines, readOnly }) {
           onCancel={() => setEditLine(null)}
           onSubmit={(v) => {
             setLines((ls) => ls.map((l) => (l.id === editLine.id ? {
-              ...l, ...v, error: null, store_name: storeName(v.store_code), warehouse_name: whName(v.warehouse_code),
+              ...l, ...v, error: null, warehouse_name: whName(v.warehouse_code),
             } : l)));
             setEditLine(null);
           }}
         />
       ) : null}
       {dupItems ? (
-        <DuplicateDialog
-          items={dupItems} total={lines.length}
+        <AddUpDialog
+          items={dupItems}
           onCancel={() => setDupItems(null)}
-          onConfirm={(keep) => {
-            const drop = new Set(dupItems.filter((d) => !keep.has(d.index)).map((d) => d.index));
-            setDupItems(null);
-            doSubmit(lines.map((_, i) => i).filter((i) => !drop.has(i)));
-          }}
+          onConfirm={() => { setDupItems(null); doSubmit(lines.map((_, i) => i)); }}
         />
       ) : null}
     </View>
   );
 }
-const ENTRY_W = [100, 170, 190, 250, 70, 100, 100, 76];
-const ENTRY_GROW = [0, 1, 1, 1, 0, 0, 0, 0];     // store, warehouse and SKU share the spare width so the table fills the card
+const ENTRY_W = [100, 230, 300, 100, 110, 100, 76];
+const ENTRY_GROW = [0, 1, 1, 0, 0, 0, 0];     // warehouse and SKU share the spare width so the table fills the card
 
 function Row({ cells, widths, head, tint, grows }) {
   return (
@@ -977,7 +895,7 @@ function Row({ cells, widths, head, tint, grows }) {
 // ── Inventory View (one date) / History (range) ──────────────────────────────
 const PAGE = 25;
 
-function EntriesPage({ mode, lookups, active, asViewer, previewStore }) {
+function EntriesPage({ mode, lookups, active, asViewer, readOnly }) {
   const today = lookups.today;
   const viewer = lookups.kind === 'viewer';
   const max = lookups.max_search_days || 92;
@@ -985,7 +903,7 @@ function EntriesPage({ mode, lookups, active, asViewer, previewStore }) {
   const [from, setFrom] = useState(addDays(today, -6));
   const [to, setTo] = useState(today);
   const [whSel, setWhSel] = useState([]);
-  const [custSel, setCustSel] = useState([]);
+  const [showAllWh, setShowAllWh] = useState(false);   // Blinkit: false = only warehouses that have an operator assigned
   const [page, setPage] = useState(1);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -994,8 +912,7 @@ function EntriesPage({ mode, lookups, active, asViewer, previewStore }) {
   const [showWithdrawn, setShowWithdrawn] = useState(false);
   const [reload, setReload] = useState(0);
   const [dlg, setDlg] = useState(null);      // { kind: 'edit' | 'withdraw' | 'history', row }
-  const canEdit = lookups.kind === 'operator' && !asViewer;
-  const mine = (r) => r.created_by === lookups.username;   // operators change only the lines they entered
+  const canEdit = lookups.kind === 'operator' && !asViewer && !readOnly;   // any operator of the warehouse; the server checks it
   const canHistory = (lookups.kind === 'operator' || lookups.kind === 'admin') && !asViewer;
 
   const range = mode === 'view' ? [day, day] : [from, to];
@@ -1005,9 +922,8 @@ function EntriesPage({ mode, lookups, active, asViewer, previewStore }) {
   const params = useMemo(() => ({
     date_from: range[0], date_to: range[1],
     warehouses: whSel.join(',') || undefined,
-    stores: asViewer ? (previewStore || undefined) : (custSel.join(',') || undefined),
     as_viewer: asViewer ? true : undefined,
-  }), [range[0], range[1], whSel, custSel, asViewer, previewStore]);  // eslint-disable-line react-hooks/exhaustive-deps
+  }), [range[0], range[1], whSel, asViewer]);  // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { setPage(1); }, [params, showWithdrawn]);
   useEffect(() => {
@@ -1033,12 +949,12 @@ function EntriesPage({ mode, lookups, active, asViewer, previewStore }) {
     finally { setExporting(false); }
   };
 
-  const whOptions = lookups.warehouses.map((w) => ({ value: w.code, label: w.name ? `${w.code} — ${w.name}` : w.code }));
-  const custOptions = lookups.stores.map((c) => ({ value: c.code, label: c.label }));
-  const storeLabel = (r) => `${r.store_code}${r.store_name ? ` · ${r.store_name}` : ''}`;
+  const whOptions = lookups.warehouses
+    .filter((w) => !viewer || showAllWh || w.assigned || whSel.includes(w.code))
+    .map((w) => ({ value: w.code, label: w.name ? `${w.code} — ${w.name}` : w.code }));
   const cols = viewer
-    ? [['Date', 100], ['Blinkit store', 190], ['BIPL warehouse', 200], ['SKU', 260], ['Cases', 80], ['Updated', 150]]
-    : [['Date', 96], ['Blinkit store', 170], ['BIPL warehouse', 180], ['SKU', 210], ['Cases', 64], ['Batch', 90], ['Mfg. date', 96], ['Entered by', 100], ['Updated', 140],
+    ? [['Date', 100], ['BIPL warehouse', 240], ['SKU', 300], ['Cases/Jars', 100], ['Updated', 150]]
+    : [['Date', 96], ['BIPL warehouse', 200], ['SKU', 240], ['Cases/Jars', 90], ['Batch', 90], ['Mfg. date', 96], ['Entered by', 100], ['Updated', 140],
       ...(canHistory ? [['', 104]] : [])];
   const updatedCell = (r) => (
     <View>
@@ -1052,7 +968,7 @@ function EntriesPage({ mode, lookups, active, asViewer, previewStore }) {
   );
   const actionsCell = (r) => (
     <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-      {canEdit && mine(r) && r.is_active !== false ? (
+      {canEdit && r.is_active !== false ? (
         <TouchableOpacity onPress={() => setDlg({ kind: 'edit', row: r })} accessibilityRole="button" accessibilityLabel="Edit line" style={{ padding: 5 }}>
           <MaterialIcons name="edit" size={18} color={C.green} />
         </TouchableOpacity>
@@ -1060,7 +976,7 @@ function EntriesPage({ mode, lookups, active, asViewer, previewStore }) {
       <TouchableOpacity onPress={() => setDlg({ kind: 'history', row: r })} accessibilityRole="button" accessibilityLabel="Line history" style={{ padding: 5 }}>
         <MaterialIcons name="history" size={18} color={C.sub} />
       </TouchableOpacity>
-      {canEdit && mine(r) && r.is_active !== false ? (
+      {canEdit && r.is_active !== false ? (
         <TouchableOpacity onPress={() => setDlg({ kind: 'withdraw', row: r })} accessibilityRole="button" accessibilityLabel="Withdraw line" style={{ padding: 5 }}>
           <MaterialIcons name="delete-outline" size={18} color={C.red} />
         </TouchableOpacity>
@@ -1068,8 +984,8 @@ function EntriesPage({ mode, lookups, active, asViewer, previewStore }) {
     </View>
   );
   const cellsOf = (r) => (viewer
-    ? [ddmmyyyy(r.inv_date), storeLabel(r), r.warehouse_name || '—', r.sku_name || '—', String(r.quantity), updatedCell(r)]
-    : [ddmmyyyy(r.inv_date), storeLabel(r), `${r.warehouse_code}${r.warehouse_name ? ` · ${r.warehouse_name}` : ''}`,
+    ? [ddmmyyyy(r.inv_date), r.warehouse_name || '—', r.sku_name || '—', String(r.quantity), updatedCell(r)]
+    : [ddmmyyyy(r.inv_date), `${r.warehouse_code}${r.warehouse_name ? ` · ${r.warehouse_name}` : ''}`,
       r.sku_name || '', String(r.quantity), r.batch_no || '—', r.mfg_date ? ddmmyyyy(r.mfg_date) : '—',
       r.created_by || '—', updatedCell(r), ...(canHistory ? [actionsCell(r)] : [])]);
   const pages = data ? Math.max(1, Math.ceil(data.total / PAGE)) : 1;
@@ -1093,13 +1009,13 @@ function EntriesPage({ mode, lookups, active, asViewer, previewStore }) {
             </>
           )}
           <Field title="Warehouses" minWidth={220} z={40}>
-            <SearchMultiSelect name="Warehouses" options={whOptions} selected={whSel} onChange={setWhSel} allLabel="All warehouses" />
+            <SearchMultiSelect name="Warehouses" options={whOptions} selected={whSel} onChange={setWhSel} allLabel={viewer && !showAllWh ? 'All warehouses with stock entry' : 'All warehouses'} />
+            {viewer ? (
+              <TouchableOpacity onPress={() => setShowAllWh((v) => !v)} accessibilityRole="button" accessibilityLabel="Show all warehouses" style={{ marginTop: 4 }}>
+                <Text style={{ fontSize: 12, color: C.green, fontWeight: '600' }}>{showAllWh ? 'Showing all warehouses · show only active ones' : 'Showing warehouses with an operator · show all warehouses'}</Text>
+              </TouchableOpacity>
+            ) : null}
           </Field>
-          {!viewer && (
-            <Field title="Blinkit stores" minWidth={220} z={39}>
-              <SearchMultiSelect name="Blinkit stores" options={custOptions} selected={custSel} onChange={setCustSel} allLabel="All stores" />
-            </Field>
-          )}
           <Btn label="Export to Excel" icon="download" onPress={doExport} busy={exporting} disabled={!!rangeErr || !data?.total} />
           {canHistory ? (
             <View style={{ minHeight: 44, justifyContent: 'center' }}>
@@ -1122,6 +1038,14 @@ function EntriesPage({ mode, lookups, active, asViewer, previewStore }) {
         </View>
       ) : !rangeErr ? (
         <SkuSummary params={params} active={active} viewer={viewer} reloadKey={reload} />
+      ) : null}
+
+      {data && data.no_data_warehouses && data.no_data_warehouses.length ? (
+        <View style={[card, { backgroundColor: '#FFF8E6', borderColor: '#F3D58A' }]} testID="inv-no-data">
+          <Text style={{ color: '#7A5A00', fontSize: 13.5 }}>
+            {`No inventory has been updated for ${data.no_data_warehouses.map((w) => (w.name ? `${w.code} — ${w.name}` : w.code)).join(', ')} in the selected period.`}
+          </Text>
+        </View>
       ) : null}
 
       <View style={[card, { padding: 0, overflow: 'hidden' }]}>
@@ -1152,7 +1076,7 @@ function EntriesPage({ mode, lookups, active, asViewer, previewStore }) {
       {dlg?.kind === 'withdraw' ? (
         <ReasonDialog
           title="Withdraw this line?" confirmText="Withdraw"
-          text={`${ddmmyyyy(dlg.row.inv_date)} · ${dlg.row.store_code} · ${dlg.row.warehouse_code} · ${dlg.row.sku_name} — ${dlg.row.quantity} case(s). It will be left out of every view, total and export. The line and your reason stay in its history.`}
+          text={`${ddmmyyyy(dlg.row.inv_date)} · ${dlg.row.warehouse_code} · ${dlg.row.sku_name} — ${dlg.row.quantity} case(s)/jar(s). It will be left out of every view, total and export. The line and your reason stay in its history.`}
           onClose={() => setDlg(null)}
           onConfirm={async (reason) => { await inventoryAPI.withdrawEntry(dlg.row.id, reason); setDlg(null); setReload((n) => n + 1); showAlert('Withdrawn', 'The line was withdrawn. Its history is kept.'); }}
         />
@@ -1181,7 +1105,6 @@ export default function InventoryPortal() {
   const [visited, setVisited] = useState({});
   const [lines, setLines] = useState([]);   // unsaved entry lines survive tab switches
   const [layout, setLayoutState] = useState('operator');   // IT Admin only: 'operator' | 'viewer'
-  const [previewStore, setPreviewStore] = useState('');    // IT Admin, viewer layout: '' = all stores
 
   useEffect(() => {
     getCurrentUser().then(setUser);
@@ -1272,32 +1195,24 @@ export default function InventoryPortal() {
                     </TouchableOpacity>
                   ))}
                 </View>
-                {layout === 'viewer' && (
-                  <View style={{ minWidth: 240, flex: 1, maxWidth: 380, zIndex: 50 }}>
-                    <SearchSelect name="Preview store" options={[{ value: '__all', label: 'All stores' }, ...lookups.stores.map((c) => ({ value: c.code, label: c.label }))]}
-                      value={previewStore || '__all'} onChange={(v) => setPreviewStore(!v || v === '__all' ? '' : v)} placeholder="Preview store" />
-                  </View>
-                )}
                 <Text style={{ fontSize: 12.5, color: C.sub, flexBasis: '100%' }}>
                   {layout === 'viewer'
-                    ? 'Shows the pages as a Blinkit Inventory Viewer sees them. Pick a store to see that viewer\'s data.'
-                    : 'Shows the pages as a Bisleri Inventory Operator sees them, for all warehouses and stores. Submit is switched off for IT Admin.'}
+                    ? 'Shows the pages as a Blinkit Inventory Viewer sees them: one summed row per warehouse, SKU and date.'
+                    : 'Shows the pages as a Bisleri Inventory Operator sees them, for all warehouses. Submit is switched off for IT Admin.'}
                 </Text>
               </View>
             )}
-            {lookups.kind === 'operator' && (lookups.warehouses.length === 0 || lookups.stores.length === 0) && (
+            {lookups.kind === 'operator' && lookups.warehouses.length === 0 && (
               <View style={[card, { backgroundColor: '#FFF8E6', borderColor: '#F3D58A', marginBottom: 14 }]}>
                 <Text style={{ color: '#7A5A00', fontSize: 13.5 }}>
-                  {lookups.warehouses.length === 0
-                    ? 'There are no warehouses in the warehouse master yet. Please ask IT Admin to load them.'
-                    : 'No Blinkit stores are mapped to any warehouse yet. Please ask IT Admin to map them.'}
+                  No warehouse is assigned to your login yet. Please ask IT Admin to assign one in User Management.
                 </Text>
               </View>
             )}
-            {visited.dashboard && <View style={{ display: tab === 'dashboard' ? 'flex' : 'none' }}><DashboardPage user={user} onGo={go} active={tab === 'dashboard'} admin={isAdminKind} /></View>}
+            {visited.dashboard && <View style={{ display: tab === 'dashboard' ? 'flex' : 'none' }}><DashboardPage user={user} lookups={lookups} onGo={go} active={tab === 'dashboard'} admin={isAdminKind} /></View>}
             {visited.entry && <View style={{ display: tab === 'entry' ? 'flex' : 'none' }}><EntryPage lookups={lookups} lines={lines} setLines={setLines} readOnly={isAdminKind} /></View>}
-            {visited.view && <View style={{ display: tab === 'view' ? 'flex' : 'none' }}><EntriesPage mode="view" lookups={eff} active={tab === 'view'} asViewer={isAdminKind && layout === 'viewer'} previewStore={previewStore} /></View>}
-            {visited.history && <View style={{ display: tab === 'history' ? 'flex' : 'none' }}><EntriesPage mode="history" lookups={eff} active={tab === 'history'} asViewer={isAdminKind && layout === 'viewer'} previewStore={previewStore} /></View>}
+            {visited.view && <View style={{ display: tab === 'view' ? 'flex' : 'none' }}><EntriesPage mode="view" lookups={eff} active={tab === 'view'} asViewer={isAdminKind && layout === 'viewer'} readOnly={isAdminKind} /></View>}
+            {visited.history && <View style={{ display: tab === 'history' ? 'flex' : 'none' }}><EntriesPage mode="history" lookups={eff} active={tab === 'history'} asViewer={isAdminKind && layout === 'viewer'} readOnly={isAdminKind} /></View>}
           </>
         )}
       </ScrollView>

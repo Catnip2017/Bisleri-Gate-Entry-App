@@ -349,24 +349,18 @@ class UsersExportIn(BaseModel):
 
 
 def _inventory_maps(db: Session):
-    """Inventory portal mapping per user, if those tables exist.
-    Returns (operator warehouses, operator stores derived from the warehouse/store
-    mapping, viewer store)."""
+    """Bisleri operators' warehouses per user ("CODE — Name"), if the inventory tables exist."""
     try:
-        from app.models.inventory import InventoryOperatorWarehouse, InventoryViewerStore, WarehouseStoreMapping
-        wh, vw, st = {}, {}, {}
-        by_wh = {}
-        for w, s in db.query(WarehouseStoreMapping.warehouse_code, WarehouseStoreMapping.store_code).all():
-            by_wh.setdefault(w, set()).add(s)
+        from app.models.inventory import InventoryOperatorWarehouse
+        from app.models import LocationMaster
+        names = {c: n for (c, n) in db.query(LocationMaster.warehouse_code, LocationMaster.warehouse_name).all()}
+        wh = {}
         for u, w in db.query(InventoryOperatorWarehouse.username, InventoryOperatorWarehouse.warehouse_code).all():
-            wh.setdefault(u, []).append(w)
-            vw.setdefault(u, set()).update(by_wh.get(w, set()))
-        for u, s in db.query(InventoryViewerStore.username, InventoryViewerStore.store_code).all():
-            st[u] = s
-        return wh, {u: sorted(v) for u, v in vw.items()}, st
+            wh.setdefault(u, []).append(f"{w} — {names[w]}" if names.get(w) else w)
+        return {u: sorted(v) for u, v in wh.items()}
     except Exception:  # noqa: BLE001 — tables not created yet
         db.rollback()
-        return {}, {}, {}
+        return {}
 
 
 @router.post("/users-access/export")
@@ -384,9 +378,9 @@ def export_users_access(payload: UsersExportIn, request: Request, db: Session = 
     for u, c, d in db.query(UserGatePassLocation.username, UserGatePassLocation.location_code,
                             UserGatePassLocation.is_default).all():
         gp.setdefault(u, []).append(f"{c}{' (default)' if d else ''}")
-    inv_wh, inv_vw, inv_st = ({}, {}, {})
+    inv_wh = {}
     if any({INVENTORY_OPERATOR, INVENTORY_VIEWER} & set(normalize_roles(u.role)) for u in users):
-        inv_wh, inv_vw, inv_st = _inventory_maps(db)
+        inv_wh = _inventory_maps(db)
     pw = {}
     if sec.password_ready(db):
         pw = {u: ("Not checked yet" if ok is None else "OK" if ok else "Needs update")
@@ -398,8 +392,7 @@ def export_users_access(payload: UsersExportIn, request: Request, db: Session = 
 
     wb = Workbook(); ws = wb.active; ws.title = "Users and access"
     heads = ["Username", "First name", "Last name", "Role(s)", "Status", "Warehouse", "Site", "Department",
-             "Gate Pass locations", "Co Packer location", "Inventory warehouses", "Inventory stores (operator, from mapping)",
-             "Inventory store (viewer)", "Email", "Mobile", "Last login", "Last seen", "Created", "Password"]
+             "Gate Pass locations", "Co Packer location", "Inventory warehouses", "Email", "Mobile", "Last login", "Last seen", "Created", "Password"]
     ws.append(heads)
     for c in ws[1]:
         c.font = Font(bold=True, color="FFFFFF"); c.fill = PatternFill("solid", fgColor="0F6B46")
@@ -414,12 +407,10 @@ def export_users_access(payload: UsersExportIn, request: Request, db: Session = 
             "Disabled" if u.is_active is False else "Active",
             f"{u.warehouse_code} · {u.warehouse_name}" if u.warehouse_code else None, u.site_code, u.department,
             ", ".join(sorted(gp.get(u.username, []))) or (u.gate_pass_location or None), u.copacker_location,
-            # operators are assigned no warehouses (8 Dec 2026): they use every warehouse; old assignments are ignored
-            "All warehouses" if INVENTORY_OPERATOR in set(normalize_roles(u.role)) else None,
-            None, inv_st.get(u.username),
+            ", ".join(inv_wh.get(u.username, [])) or None,
             u.email, u.phone_number, fmt(u.last_login), fmt(s), fmt(c), pw.get(u.username),
         ])
-    widths = [16, 14, 14, 30, 10, 28, 8, 14, 28, 18, 22, 22, 14, 26, 12, 16, 16, 16, 16]
+    widths = [16, 14, 14, 30, 10, 28, 8, 14, 28, 18, 40, 26, 12, 16, 16, 16, 16]
     for i, w in enumerate(widths, start=1):
         from openpyxl.utils import get_column_letter
         ws.column_dimensions[get_column_letter(i)].width = w

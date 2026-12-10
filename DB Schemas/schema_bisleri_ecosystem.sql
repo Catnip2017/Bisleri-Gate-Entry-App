@@ -1,9 +1,9 @@
 -- ============================================================
 --  BISLERI GATE ENTRY APP -- main database schema
 --  Database name: bisleri_ecosystem  (the app's primary DB, DB_NAME in .env)
---  PostgreSQL >= 14        Alembic revision: f7b2d9c4a1e8 (head)
+--  PostgreSQL >= 14        Alembic revision: b8d3f1a6c2e9 (head)
 --
---  Generated 2026-11-05 (Blinkit Inventory section updated 30 Nov 2026 to Alembic e6a1c4d9b7f3; location_master site_type / warehouse_type added 8 Dec 2026, Alembic f7b2d9c4a1e8) from the consolidate-branch SQLAlchemy models
+--  Generated 2026-11-05 (Blinkit Inventory section updated 30 Nov 2026 to Alembic e6a1c4d9b7f3; location_master site_type / warehouse_type added 8 Dec 2026, Alembic f7b2d9c4a1e8; inventory_entries.store_code dropped 10 Dec 2026, Alembic b8d3f1a6c2e9) from the consolidate-branch SQLAlchemy models
 --  (app/models/*) plus the 42 performance indexes that exist on the live database
 --  (idx_* -- these are not defined in the models). Column-for-column
 --  identical to the live bisleri_ecosystem database except one drift:
@@ -1998,7 +1998,6 @@ CREATE TABLE public.inventory_entries (
     id bigserial PRIMARY KEY,
     submission_id bigint NOT NULL REFERENCES public.inventory_submissions(id),
     inv_date date NOT NULL,
-    store_code character varying(50) NOT NULL REFERENCES public.blinkit_store_master(store_code),
     warehouse_code character varying(50) NOT NULL REFERENCES public.location_master(warehouse_code),
     warehouse_name character varying(255),
     sku_code character varying(255) NOT NULL REFERENCES public.item_master(item_number),
@@ -2015,7 +2014,7 @@ CREATE TABLE public.inventory_entries (
 );
 CREATE INDEX ix_inventory_entries_submission_id ON public.inventory_entries (submission_id);
 CREATE INDEX ix_inventory_entries_date_wh ON public.inventory_entries (inv_date, warehouse_code);
-CREATE INDEX ix_inventory_entries_store_date ON public.inventory_entries (store_code, inv_date);
+CREATE INDEX ix_inventory_entries_date_wh_sku ON public.inventory_entries (inv_date, warehouse_code, sku_code);
 
 -- One row per changed field of a saved stock line (edit) or per withdrawal. Fields of one edit share change_ref.
 CREATE TABLE public.inventory_entry_history (
@@ -2050,4 +2049,4 @@ CREATE INDEX ix_inventory_viewer_stores_store_code ON public.inventory_viewer_st
 --
 -- Alembic version stamp (head)
 --
-INSERT INTO public.alembic_version (version_num) VALUES ('f7b2d9c4a1e8');
+INSERT INTO public.alembic_version (version_num) VALUES ('b8d3f1a6c2e9');

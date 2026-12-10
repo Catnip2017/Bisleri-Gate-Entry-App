@@ -1,29 +1,29 @@
-# app/routers/inventory.py - Blinkit Inventory Portal API (26 Nov 2026).
+# app/routers/inventory.py - Blinkit Inventory Portal API (26 Nov 2026; warehouse level since 10 Dec 2026).
 #
-# Roles: Bisleri Inventory Operator (no warehouses assigned since 8 Dec 2026: sees every warehouse
-# and line, picks the warehouse he enters stock for, the stores come from the warehouse/store
-# mapping, edits only the lines he entered), Blinkit Inventory Viewer (read-only, own
-# Blinkit store, from every warehouse mapped to it), IT Admin (read-only,
-# everything; maintains the warehouse/store mapping).
+# Roles: Bisleri Inventory Operator (assigned one or more BIPL warehouses — one per user for now;
+# enters and sees the stock of those warehouses; any operator of a warehouse can edit or withdraw its
+# lines), Blinkit Inventory Viewer (read-only, sees every warehouse; one summed figure per
+# warehouse + SKU + date), IT Admin (read-only, everything).
+# The Blinkit store is NOT used any more (store tables are kept but unused).
 # SKU names are shown without the rate / item number (app/utils/sku_names.py).
 #
-# Masters: item_master (SKU code = item_number, SKU name = product_name),
-# blinkit_store_master (store_code / store_name), location_master (warehouses —
-# the warehouse name is copied onto each line when it is saved),
-# warehouse_store_mapping (which warehouse serves which store — 30 Nov 2026).
+# Masters: item_master (SKU code = item_number, SKU name = product_name), location_master
+# (warehouses — the warehouse name is copied onto each line when it is saved).
 #
 # Rules agreed with the business:
-#   - an entry is the stock HELD on a date. Before Submit All a line can be edited or
-#     removed on screen; after it, the operator can edit or withdraw it (reason required) and
-#     every change is kept in inventory_entry_history (30 Nov 2026). Withdrawn lines stay in the
-#     database but are left out of every view, total and export.
-#   - a repeat of date + store + warehouse + SKU raises a warning (pop-up); if the operator
-#     accepts, both lines are saved and both are counted
-#   - date must be today or later (Asia/Kolkata); no past dates
-#   - quantity = whole cases > 0; batch and mfg date optional, free format
+#   - an entry is the stock RESERVED for Blinkit on a date. The same SKU can be added several times
+#     a day: every addition is its own row (INSERT, never an update) and the quantities add up in
+#     the totals. Adding to a SKU already saved today asks for confirmation first and writes a
+#     fixed sentence to the audit trail.
+#   - before Submit All a line can be edited or removed on screen; after it, an operator of that
+#     warehouse can edit or withdraw it (reason required) and every change is kept in
+#     inventory_entry_history. Withdrawn lines stay in the database but are left out of every
+#     view, total and export.
+#   - the date is today only (Asia/Kolkata)
+#   - quantity = whole cases / jars > 0; batch and mfg date optional, free format; nothing depends on batch
 #   - Excel upload: every valid row is accepted, invalid rows are reported
-#   - one search covers at most 92 days (export up to 366 days)
-#   - viewers never receive batch, mfg date, warehouse code, SKU code or entered-by
+#   - one search covers at most 92 days (export up to 366 days); newest date first
+#   - viewers never receive batch, mfg date, warehouse code, SKU code, entered-by or line detail
 import io
 import re
 import uuid
@@ -44,7 +44,8 @@ from app.auth import get_current_user
 from app.database import get_db
 from app.models import UsersMaster, LocationMaster, ItemMaster
 from app.models.inventory import (
-    BlinkitStoreMaster, InventorySubmission, InventoryEntry, InventoryEntryHistory, WarehouseStoreMapping,
+    BlinkitStoreMaster, InventorySubmission, InventoryEntry, InventoryEntryHistory, InventoryOperatorWarehouse,
+    WarehouseStoreMapping,
 )
 from app.services.inventory_access import user_scope
 from app.services.security import audit, diff, client_ip  # noqa: F401
@@ -71,21 +72,6 @@ def _wh_names(db: Session, codes=None) -> dict:
     return {c: n for (c, n) in q.all()}
 
 
-def _store_names(db: Session, codes=None) -> dict:
-    q = db.query(BlinkitStoreMaster.store_code, BlinkitStoreMaster.store_name)
-    if codes is not None:
-        q = q.filter(BlinkitStoreMaster.store_code.in_(list(codes) or [""]))
-    return {c: n for (c, n) in q.all()}
-
-
-def _store_options(db: Session, scope: dict) -> list:
-    """Blinkit store dropdown (from blinkit_store_master), limited to the user's scope.
-    IT Admin sees every store, operators the stores mapped to their warehouses."""
-    names = _store_names(db, scope["stores"])
-    return [{"code": c, "name": names[c] or "", "label": f"{c} — {names[c]}" if names[c] else c}
-            for c in sorted(names)]
-
-
 def _catalog(db: Session) -> SkuCatalog:
     return SkuCatalog(db.query(ItemMaster.Item_number, ItemMaster.Product_name).all())
 
@@ -102,20 +88,15 @@ def lookups(db: Session = Depends(get_db), current_user: UsersMaster = Depends(g
         raise HTTPException(status_code=503, detail="The Inventory Portal is not set up on this database yet "
                             "(run 'alembic upgrade head' on the backend, then load the item and store masters).")
     scope = user_scope(db, current_user)
-    names = _wh_names(db, scope["warehouses"])
-    with_stores = {w for (w, _) in scope["pairs"]}
+    names = _wh_names(db, scope["warehouses"])          # operator: his own warehouses; viewer / IT Admin: all
+    assigned = {w for (w,) in db.query(InventoryOperatorWarehouse.warehouse_code).distinct().all()}
     return {
         "kind": scope["kind"],
         "username": current_user.username,
         "today": _today().isoformat(),
-        # every warehouse; "mapped" = at least one Blinkit store is mapped to it (the screen can
-        # switch between the mapped warehouses and all of them)
-        "warehouses": [{"code": c, "name": names.get(c) or "", "mapped": c in with_stores} for c in sorted(names)],
-        "stores": _store_options(db, scope),
-        # which warehouse serves which store — the entry form shows only these pairs
-        "pairs": [{"warehouse_code": w, "store_code": s} for (w, s) in sorted(scope["pairs"])],
-        "warehouses_without_stores": sorted(c for c in names if c not in with_stores)
-        if scope["kind"] in ("operator", "admin") else [],
+        # "assigned" = at least one Bisleri operator is assigned to the warehouse (the Blinkit
+        # filter lists these by default, with a switch to show every warehouse)
+        "warehouses": [{"code": c, "name": names.get(c) or "", "assigned": c in assigned} for c in sorted(names)],
         "max_search_days": MAX_SEARCH_DAYS,
     }
 
@@ -156,18 +137,15 @@ def dashboard(db: Session = Depends(get_db), current_user: UsersMaster = Depends
         raise HTTPException(status_code=403, detail="Dashboard is not available for your role")
     q = db.query(InventoryEntry).filter(InventoryEntry.inv_date == _today())
     q = _apply_scope(q, scope)
-    lines, cases, stores = q.with_entities(
+    lines, cases = q.with_entities(
         func.count(InventoryEntry.id),
         func.coalesce(func.sum(InventoryEntry.quantity), 0),
-        func.count(func.distinct(InventoryEntry.store_code)),
     ).one()
-    # operators: the warehouses that have Blinkit stores mapped (they are not assigned any)
-    names = _wh_names(db, {w for (w, _) in scope["pairs"]} if scope["kind"] == "operator" else scope["warehouses"])
+    names = _wh_names(db, scope["warehouses"])
     return {
         "today": _today().isoformat(),
         "lines_today": int(lines or 0),
         "cases_today": int(cases or 0),
-        "stores_today": int(stores or 0),
         "warehouses": [{"code": c, "name": names.get(c) or ""} for c in sorted(names)],
     }
 
@@ -195,7 +173,6 @@ class _Checker:
     def __init__(self, db: Session, scope: dict):
         self.db, self.scope, self.today = db, scope, _today()
         self.catalog = _catalog(db)
-        self.store_names = _store_names(db, scope["stores"])
         self.wh_names = _wh_names(db, scope["warehouses"])
 
     def sku(self, code: Optional[str], name: Optional[str]):
@@ -214,46 +191,40 @@ class _Checker:
             return hit
         raise ValueError("SKU is missing")
 
-    def wh_store(self, store_raw, wh_raw):
-        """Store + warehouse of one line: in scope, in the masters, and a mapped pair."""
-        store = (str(store_raw or "")).strip().upper()
-        if not store:
-            raise ValueError("Store code is missing")
-        if self.scope["stores"] is not None and store not in self.scope["stores"]:
-            raise ValueError(f"Store '{store}' is not available to you")
-        if store not in self.store_names:
-            raise ValueError(f"Store '{store}' is not in the Blinkit store master")
+    def wh(self, wh_raw):
+        """The warehouse of one line: in the user's scope and in the warehouse master. An operator with
+        exactly one warehouse does not need to send it."""
+        mine = self.scope["warehouses"]
         wh = (str(wh_raw or "")).strip().upper()
+        if " | " in wh:                         # picked from the dropdown template: "CODE | NAME"
+            wh = wh.split(" | ", 1)[0].strip()
+        if mine is not None and not mine:
+            raise ValueError("No warehouse is assigned to your login yet - ask IT Admin")
         if not wh:
+            if mine is not None and len(mine) == 1:
+                return next(iter(mine))
             raise ValueError("Warehouse code is missing")
-        if self.scope["warehouses"] is not None and wh not in self.scope["warehouses"]:
-            raise ValueError(f"Warehouse '{wh}' is not available to you")
+        if mine is not None and wh not in mine:
+            raise ValueError(f"Warehouse '{wh}' is not assigned to you")
         if wh not in self.wh_names:
-            raise ValueError(f"Warehouse '{wh}' is not in the location master")
-        pairs = self.scope["pairs"]
-        if not any(w == wh for (w, _) in pairs):
-            raise ValueError(f"No Blinkit stores are mapped to warehouse '{wh}' — ask IT Admin to map them")
-        if (wh, store) not in pairs:
-            raise ValueError(f"Warehouse '{wh}' does not serve store '{store}' (not in the warehouse/store mapping)")
-        return store, wh
+            raise ValueError(f"Warehouse '{wh}' is not in the warehouse master")
+        return wh
 
     @staticmethod
     def qty(q) -> int:
         try:
             qf = float(str(q).strip())
         except (TypeError, ValueError):
-            raise ValueError("Quantity must be a whole number of cases")
+            raise ValueError("Cases/Jars must be a whole number")
         if qf != int(qf) or int(qf) < 1:
-            raise ValueError("Quantity must be a whole number of cases (1 or more)")
+            raise ValueError("Cases/Jars must be a whole number (1 or more)")
         return int(qf)
 
     def check(self, raw: dict) -> dict:
-        d = _parse_date(raw.get("inv_date"))
-        if not d:
-            raise ValueError("Date is missing")
-        if d < self.today:
-            raise ValueError("Date is in the past — only today or a future date is allowed")
-        store, wh = self.wh_store(raw.get("store_code"), raw.get("warehouse_code"))
+        d = _parse_date(raw.get("inv_date")) or self.today          # a blank date means today
+        if d != self.today:
+            raise ValueError(f"Only today's date ({self.today.strftime('%d/%m/%Y')}) is allowed")
+        wh = self.wh(raw.get("warehouse_code"))
         sku_code, sku_name = self.sku(raw.get("sku_code"), raw.get("sku_name"))
         qty = self.qty(raw.get("quantity"))
         mfg = _parse_date(raw.get("mfg_date"))
@@ -261,7 +232,7 @@ class _Checker:
             raise ValueError("Manufacturing date is after the inventory date")
         batch = (str(raw.get("batch_no") or "")).strip() or None
         return {
-            "inv_date": d.isoformat(), "store_code": store, "store_name": self.store_names.get(store) or "",
+            "inv_date": d.isoformat(),
             "warehouse_code": wh, "warehouse_name": self.wh_names.get(wh) or "",
             "sku_code": sku_code, "sku_name": sku_name, "quantity": qty,
             "batch_no": batch[:100] if batch else None,
@@ -271,9 +242,8 @@ class _Checker:
 
 # ── Submit All ────────────────────────────────────────────────────────────────
 class LineIn(BaseModel):
-    inv_date: str
-    store_code: str
-    warehouse_code: str
+    inv_date: Optional[str] = None       # blank = today
+    warehouse_code: Optional[str] = None  # blank = the operator's only warehouse
     sku_code: Optional[str] = None
     sku_name: Optional[str] = None
     quantity: float
@@ -285,6 +255,24 @@ class BatchIn(BaseModel):
     source: str = "manual"           # 'manual' | 'upload'
     file_name: Optional[str] = None
     lines: List[LineIn]
+
+
+def _saved_totals(db: Session, good: list) -> dict:
+    """Active lines already saved for the dates / warehouses of these lines, per
+    (date, warehouse, product): (number of lines, total cases)."""
+    if not good:
+        return {}
+    q = db.query(InventoryEntry).filter(
+        InventoryEntry.is_active.is_(True),
+        InventoryEntry.inv_date.in_({date.fromisoformat(g["inv_date"]) for g in good}),
+        InventoryEntry.warehouse_code.in_({g["warehouse_code"] for g in good}),
+    )
+    out: dict = {}
+    for e in q.all():       # same product = same clean name (items that differ only in rate are one product)
+        k = (e.inv_date.isoformat(), e.warehouse_code, sku_key(e.sku_name))
+        n, c = out.get(k, (0, 0))
+        out[k] = (n + 1, c + e.quantity)
+    return out
 
 
 @router.post("/batches")
@@ -314,10 +302,19 @@ def submit_batch(payload: BatchIn, db: Session = Depends(get_db),
         )
         db.add(submission)
         db.flush()
+        running = _saved_totals(db, good)          # {(date, warehouse, sku): (lines, cases)} already saved
         for g in good:
+            k = (g["inv_date"], g["warehouse_code"], sku_key(g["sku_name"]))
+            n_before, cases_before = running.get(k, (0, 0))
+            if n_before:
+                # the same SKU is added again: kept as its own row; a fixed sentence goes to the audit trail
+                audit(db, current_user.username, "inventory_quantity_added", g["warehouse_code"],
+                      {"summary": f"{g['warehouse_code']} · {g['sku_name']} · {g['inv_date']}: added {g['quantity']} "
+                                  f"cases/jars to {cases_before} already saved today. Total now {cases_before + g['quantity']}."})
+            running[k] = (n_before + 1, cases_before + g["quantity"])
             db.add(InventoryEntry(
                 submission_id=submission.id, inv_date=date.fromisoformat(g["inv_date"]),
-                store_code=g["store_code"], warehouse_code=g["warehouse_code"],
+                warehouse_code=g["warehouse_code"],
                 warehouse_name=g["warehouse_name"] or None,
                 sku_code=g["sku_code"], sku_name=g["sku_name"], quantity=g["quantity"],
                 product_batch_no=g["batch_no"],
@@ -334,55 +331,79 @@ def submit_batch(payload: BatchIn, db: Session = Depends(get_db),
 # ── Excel template + upload check ─────────────────────────────────────────────
 # SKU is picked / typed by NAME only (8 Dec 2026); the item number is never shown. Older files that still
 # carry a "SKU Code" column are read as before.
-TEMPLATE_HEADERS = ["Date (DD/MM/YYYY)", "BIPL Warehouse Code", "Blinkit Store Code", "SKU Name",
-                    "Quantity (cases)", "Batch (optional)", "Manufacturing Date (optional)"]
-# both templates use the same column order (the upload reads columns by header name, so older files still work)
-TEMPLATE_HEADERS_GUIDED = ["Date (DD/MM/YYYY)", "BIPL Warehouse Code", "Blinkit Store Code", "SKU Name",
-                           "Quantity (cases)", "Batch (optional)", "Manufacturing Date (optional)"]
+# Both templates have the same columns in the same order. The date (today) is pre-filled; so is the
+# warehouse for an operator with exactly one. Columns are read by header name, so older files that
+# still carry a store column (ignored) or a "SKU Code" column keep working.
+TEMPLATE_HEADERS = ["Date (DD/MM/YYYY)", "BIPL Warehouse Code", "SKU Name",
+                    "Cases/Jars", "Batch (optional)", "Manufacturing Date (optional)"]
+TEMPLATE_HEADERS_GUIDED = list(TEMPLATE_HEADERS)
+
+
+def _template_scope(db, current_user):
+    scope = user_scope(db, current_user)
+    if scope["kind"] not in ("operator", "admin"):      # IT Admin: try the page / check a file (nothing is saved)
+        raise HTTPException(status_code=403, detail="Only Bisleri Inventory Operators can upload inventory")
+    wh = _wh_names(db, scope["warehouses"])
+    if not wh:
+        raise HTTPException(status_code=400, detail="No warehouse is assigned to your login yet - ask IT Admin")
+    return scope, wh
+
+
+def _fill_template_rows(ws, today, wh_value):
+    """Pre-fill today's date (and the warehouse for a single-warehouse operator) on every row."""
+    from openpyxl.styles import Font as _F  # noqa: F401
+    for r in range(2, MAX_UPLOAD_ROWS + 2):
+        c = ws.cell(row=r, column=1, value=today)
+        c.number_format = "DD/MM/YYYY"
+        if wh_value:
+            ws.cell(row=r, column=2, value=wh_value)
+        ws.cell(row=r, column=5).number_format = "@"
+        ws.cell(row=r, column=6).number_format = "DD/MM/YYYY"
+
+
+def _style_header(ws):
+    from openpyxl.styles import Font, PatternFill, Alignment
+    for c in ws[1]:
+        c.font = Font(bold=True, color="FFFFFF")
+        c.fill = PatternFill("solid", fgColor="0F6B46")
+        c.alignment = Alignment(wrap_text=True, vertical="center")
+    ws.row_dimensions[1].height = 32
+    for i, w in enumerate([18, 30, 44, 14, 18, 26], start=1):
+        ws.column_dimensions[chr(64 + i)].width = w
+    ws.freeze_panes = "A2"
 
 
 @router.get("/template")
 def download_template(request: Request, db: Session = Depends(get_db), current_user: UsersMaster = Depends(get_current_user)):
     block_phone_download(db, current_user, request, "Inventory upload template")
     from openpyxl import Workbook
-    from openpyxl.styles import Font, PatternFill
     from openpyxl.worksheet.datavalidation import DataValidation
 
-    scope = user_scope(db, current_user)
-    if scope["kind"] not in ("operator", "admin"):      # IT Admin: try the page / check a file (nothing is saved)
-        raise HTTPException(status_code=403, detail="Only Bisleri Inventory Operators can upload inventory")
-    wh = _wh_names(db, scope["warehouses"])             # every warehouse (a store must be mapped to it to take stock)
-    stores = _store_names(db, {s for (_, s) in scope["pairs"]})
-    custs = sorted(stores)
+    scope, wh = _template_scope(db, current_user)
+    codes = sorted(wh)
+    only = codes[0] if scope["warehouses"] is not None and len(codes) == 1 else None
+    today = _today()
     wb = Workbook()
     ws = wb.active
     ws.title = "Inventory"
     ws.append(TEMPLATE_HEADERS)
-    for c in ws[1]:
-        c.font = Font(bold=True, color="FFFFFF")
-        c.fill = PatternFill("solid", fgColor="0F6B46")
-    for i, w in enumerate([18, 20, 16, 40, 16, 18, 26], start=1):
-        ws.column_dimensions[chr(64 + i)].width = w
+    _style_header(ws)
     lists = wb.create_sheet("Lists")
-    lists.append(["Blinkit store codes", "Warehouses", "Warehouse name", "Store name"])
-    codes = sorted(wh)
-    for i in range(max(len(custs), len(wh))):
-        lists.append([custs[i] if i < len(custs) else None,
-                      codes[i] if i < len(codes) else None,
-                      wh[codes[i]] if i < len(codes) else None,
-                      stores[custs[i]] if i < len(custs) else None])
-    if wh:
-        dv2 = DataValidation(type="list", formula1=f"=Lists!$B$2:$B${len(wh) + 1}", allow_blank=False)
-        ws.add_data_validation(dv2); dv2.add("B2:B5001")
-    if custs:
-        dv = DataValidation(type="list", formula1=f"=Lists!$A$2:$A${len(custs) + 1}", allow_blank=False)
-        ws.add_data_validation(dv); dv.add("C2:C5001")
+    lists.append(["Warehouse code", "Warehouse name"])
+    for c in codes:
+        lists.append([c, wh[c]])
+    _fill_template_rows(ws, today, only)
+    dv = DataValidation(type="list", formula1=f"=Lists!$A$2:$A${len(codes) + 1}", allow_blank=False)
+    dv.showErrorMessage = True
+    ws.add_data_validation(dv); dv.add(f"B2:B{MAX_UPLOAD_ROWS + 1}")
     notes = wb.create_sheet("How to fill")
     for line in [
-        "One row per stock line. Required: Date, BIPL Warehouse Code, Blinkit Store Code, SKU Name, Quantity.",
-        "Date must be today or a future date (DD/MM/YYYY). Past dates are rejected.",
-        "Quantity is in whole cases (1 or more). Batch and Manufacturing Date are optional.",
-        "Each store must be one that is mapped to the warehouse on the same row (see the Lists sheet of the dropdown template). The warehouse name is filled in automatically.",
+        "One row per stock line. Required: BIPL Warehouse Code, SKU Name, Cases/Jars. The date is today's date and is already filled in.",
+        "Only today's date is accepted. If you open this file on another day, download a fresh template.",
+        "Enter the stock reserved for Blinkit, not the total stock of the warehouse.",
+        "BIPL Warehouse Code is already filled in for you when you have one warehouse; otherwise pick it from the list.",
+        "Cases/Jars is a whole number, 1 or more (for 5 L and 10 L packs, 1 jar = 1 case). Batch and Manufacturing Date are optional.",
+        "The same SKU can be added more than once on a day: the quantities add up. Each row is saved separately.",
         f"Maximum {MAX_UPLOAD_ROWS} rows per file. Correct rows are accepted; rows with errors are listed back to you.",
     ]:
         notes.append([line])
@@ -397,98 +418,63 @@ def download_template(request: Request, db: Session = Depends(get_db), current_u
 
 @router.get("/template/guided")
 def download_guided_template(request: Request, db: Session = Depends(get_db), current_user: UsersMaster = Depends(get_current_user)):
-    """Dropdown template: every choice is picked from a list, nothing to type except
-    Quantity, Batch and Mfg date. The store list follows the warehouse picked on the
-    same row (warehouse -> store mapping). The plain template stays as it is."""
+    """Dropdown template: same columns as the plain one, with a SKU Name dropdown and (when the user has
+    more than one warehouse) a warehouse dropdown. Warehouses read "CODE | NAME" so typing part of the
+    name finds them; the upload keeps only the code."""
     block_phone_download(db, current_user, request, "Inventory dropdown template")
     from openpyxl import Workbook
-    from openpyxl.styles import Font, PatternFill, Alignment
-    from openpyxl.utils import get_column_letter
     from openpyxl.worksheet.datavalidation import DataValidation
 
-    scope = user_scope(db, current_user)
-    if scope["kind"] not in ("operator", "admin"):
-        raise HTTPException(status_code=403, detail="Only Bisleri Inventory Operators can upload inventory")
-    pairs = sorted(scope["pairs"])                      # (warehouse, store), grouped by warehouse
-    if not pairs:
-        raise HTTPException(status_code=400, detail="No Blinkit stores are mapped to your warehouses yet — ask IT Admin to map them")
-    wh = _wh_names(db, scope["warehouses"])             # every warehouse; the store list follows the mapping
-    wh_codes = sorted(wh)
-    store_codes = sorted({s for (_, s) in pairs})
-    stores = _store_names(db, store_codes)
+    scope, wh = _template_scope(db, current_user)
+    codes = sorted(wh)
+    label = lambda c: f"{c} | {wh[c]}" if wh.get(c) else c
+    only = label(codes[0]) if scope["warehouses"] is not None and len(codes) == 1 else None
     skus = _catalog(db).products()                      # one entry per product name, no item numbers
     today = _today()
-    last = MAX_UPLOAD_ROWS + 1
-    nP, nS, nW = len(pairs), max(len(skus), 1), len(wh_codes)
+    nS = max(len(skus), 1)
 
     wb = Workbook()
     ws = wb.active
     ws.title = "Inventory"
     ws.append(TEMPLATE_HEADERS_GUIDED)
-    for c in ws[1]:
-        c.font = Font(bold=True, color="FFFFFF")
-        c.fill = PatternFill("solid", fgColor="0F6B46")
-        c.alignment = Alignment(wrap_text=True, vertical="center")
-    ws.row_dimensions[1].height = 32
-    for i, w in enumerate([18, 20, 18, 44, 16, 18, 26], start=1):
-        ws.column_dimensions[get_column_letter(i)].width = w
-    ws.freeze_panes = "A2"
-
+    _style_header(ws)
     lists = wb.create_sheet("Lists")
-    lists.append(["Download date", "Warehouse", "Store (for that warehouse)", None, "SKU Name", None, None,
-                  "Warehouse code", "Warehouse name", None, "Store code", "Store name"])
-    for c in lists[1]:
-        c.font = Font(bold=True)
-    lists.cell(row=2, column=1, value=today).number_format = "DD/MM/YYYY"
-    for i, (w, s) in enumerate(pairs):
-        lists.cell(row=2 + i, column=2, value=w)
-        lists.cell(row=2 + i, column=3, value=s)
+    lists.append(["Warehouse", "SKU Name"])
+    for i, c in enumerate(codes):
+        lists.cell(row=2 + i, column=1, value=label(c))
     for i, p in enumerate(skus):
-        lists.cell(row=2 + i, column=5, value=p["name"])
-    for i, c in enumerate(wh_codes):
-        # the picked value is "CODE | NAME", so typing part of the warehouse name also finds it
-        lists.cell(row=2 + i, column=8, value=f"{c} | {wh.get(c)}" if wh.get(c) else c)
-        lists.cell(row=2 + i, column=9, value=wh.get(c) or "")
-    for i, c in enumerate(store_codes):
-        lists.cell(row=2 + i, column=11, value=c)
-        lists.cell(row=2 + i, column=12, value=stores.get(c) or "")
-    for col, w in zip("ABCEHIKL", [14, 14, 24, 44, 16, 30, 14, 28]):
-        lists.column_dimensions[col].width = w
+        lists.cell(row=2 + i, column=2, value=p["name"])
+    lists.column_dimensions["A"].width = 50
+    lists.column_dimensions["B"].width = 44
+    _fill_template_rows(ws, today, only)
 
     def add_dv(dv, rng):
         dv.showErrorMessage = True
         ws.add_data_validation(dv)
         dv.add(rng)
 
-    add_dv(DataValidation(type="date", operator="greaterThanOrEqual", formula1="TODAY()", allow_blank=True,
-                          errorTitle="Date", error="Enter today or a later date as DD/MM/YYYY (no upper limit)."), f"A2:A{last}")
-    add_dv(DataValidation(type="list", formula1=f"=Lists!$H$2:$H${nW + 1}", allow_blank=False,
-                          errorTitle="Pick a warehouse", error="Choose one of your warehouses from the list."), f"B2:B{last}")
-    add_dv(DataValidation(
-        type="list", allow_blank=False,
-        formula1=(f'=OFFSET(Lists!$C$1,MATCH(IFERROR(LEFT($B2,FIND(" | ",$B2)-1),$B2),Lists!$B$2:$B${nP + 1},0),0,'
-                  f'COUNTIF(Lists!$B$2:$B${nP + 1},IFERROR(LEFT($B2,FIND(" | ",$B2)-1),$B2)),1)'),
-        errorTitle="Pick a store", error="Pick the warehouse first, then a store served by that warehouse."), f"C2:C{last}")
-    add_dv(DataValidation(type="list", formula1=f"=Lists!$E$2:$E${nS + 1}", allow_blank=False,
-                          errorTitle="Pick a SKU", error="Choose a SKU name from the list (type part of the name to find it)."), f"D2:D{last}")
+    last = MAX_UPLOAD_ROWS + 1
+    add_dv(DataValidation(type="date", operator="equal", formula1="TODAY()", allow_blank=True,
+                          errorTitle="Date", error="Only today's date is allowed."), f"A2:A{last}")
+    add_dv(DataValidation(type="list", formula1=f"=Lists!$A$2:$A${len(codes) + 1}", allow_blank=False,
+                          errorTitle="Pick a warehouse", error="Choose your warehouse from the list."), f"B2:B{last}")
+    add_dv(DataValidation(type="list", formula1=f"=Lists!$B$2:$B${nS + 1}", allow_blank=False,
+                          errorTitle="Pick a SKU", error="Choose a SKU name from the list (type part of the name to find it)."), f"C2:C{last}")
     add_dv(DataValidation(type="whole", operator="greaterThanOrEqual", formula1="1", allow_blank=False,
-                          errorTitle="Quantity", error="Enter whole cases, 1 or more."), f"E2:E{last}")
+                          errorTitle="Cases/Jars", error="Enter a whole number, 1 or more."), f"D2:D{last}")
     add_dv(DataValidation(type="date", operator="lessThanOrEqual", formula1="TODAY()", allow_blank=True,
-                          errorTitle="Manufacturing date", error="Enter a date up to today, as DD/MM/YYYY."), f"G2:G{last}")
-    for r in range(2, last + 1):
-        ws.cell(row=r, column=1).number_format = "DD/MM/YYYY"
-        ws.cell(row=r, column=7).number_format = "DD/MM/YYYY"
-        # the date fills itself (download day) once a warehouse is picked on the row; type over it to change
-        ws.cell(row=r, column=1, value=f'=IF($B{r}="","",Lists!$A$2)')
+                          errorTitle="Manufacturing date", error="Enter a date up to today, as DD/MM/YYYY."), f"F2:F{last}")
 
     notes = wb.create_sheet("How to fill")
     for line in [
         "Fill each row left to right. Click a cell and use its arrow to pick the value from the list.",
-        "Date: fills in with the day this file was downloaded once you pick a warehouse. Type over it to use another day - today or any later date (no upper limit). Past dates are rejected.",
-        "BIPL Warehouse Code: pick your warehouse - each entry reads CODE | NAME, so you can type part of the code or the name to find it.  Blinkit Store Code: the list shows only the stores served by the warehouse picked on the same row.",
+        "Date: today's date is already filled in. Only today's date is accepted; if you open this file on another day, download a fresh template.",
+        "Enter the stock reserved for Blinkit, not the total stock of the warehouse.",
+        "BIPL Warehouse Code: already filled in when you have one warehouse; otherwise pick it. Each entry reads CODE | NAME, so you can type part of the code or the name to find it.",
         "SKU Name: click the arrow and pick, or start typing part of the product name to find it (newer Microsoft 365 narrows the list as you type).",
-        "Quantity: whole cases, 1 or more.  Batch is typed (optional).  Manufacturing Date is optional, up to today.",
-        "The warehouse list holds every warehouse; a warehouse with no Blinkit store mapped shows an empty store list and cannot be uploaded until IT Admin maps a store. The lists are fixed when this file is downloaded - if warehouses, stores or SKUs change, download a fresh template.",
+        "Cases/Jars: whole number, 1 or more (for 5 L and 10 L packs, 1 jar = 1 case).  Batch is typed (optional).  Manufacturing Date is optional, up to today.",
+        "The same SKU can be added more than once on a day: the quantities add up. Each row is saved separately.",
+        "The lists are fixed when this file is downloaded - if SKUs change, download a fresh template.",
         "Pasting over cells skips the dropdown checks - the upload still checks every row and lists the ones with errors.",
         f"Maximum {MAX_UPLOAD_ROWS} rows per file.",
     ]:
@@ -538,7 +524,6 @@ async def upload_check(file: UploadFile = File(...), db: Session = Depends(get_d
 
     idx = {
         "inv_date": col("date", exclude=("manufactur", "mfg")),
-        "store_code": col("store", exclude=("name",)),
         "warehouse_code": col("warehouse", exclude=("name",)),
         "sku_code": col("skucode", "itemcode", "itemnumber"),
         "sku_name": col("skuname", "productname"),
@@ -546,7 +531,9 @@ async def upload_check(file: UploadFile = File(...), db: Session = Depends(get_d
         "batch_no": col("batch"),
         "mfg_date": col("manufactur", "mfg"),
     }
-    missing = [k for k in ("inv_date", "store_code", "warehouse_code", "quantity") if idx[k] is None]
+    # the date (blank = today) and, for an operator with exactly one warehouse, the warehouse may be left out
+    one_wh = scope["warehouses"] is not None and len(scope["warehouses"]) == 1
+    missing = [k for k in (("quantity",) if one_wh else ("warehouse_code", "quantity")) if idx[k] is None]
     if idx["sku_code"] is None and idx["sku_name"] is None:
         missing.append("sku_code")
     if missing:
@@ -564,8 +551,8 @@ async def upload_check(file: UploadFile = File(...), db: Session = Depends(get_d
         raw = {k: (r[i] if i is not None and i < len(r) else None) for k, i in idx.items()}
         if isinstance(raw["warehouse_code"], str) and " | " in raw["warehouse_code"]:
             raw["warehouse_code"] = raw["warehouse_code"].split(" | ", 1)[0].strip()    # dropdown value "CODE | NAME"
-        if all(v is None or str(v).strip() == "" for k, v in raw.items() if k not in ("inv_date", "sku_name")):
-            total -= 1                  # only the pre-filled date: an empty row, not a line
+        if all(v is None or str(v).strip() == "" for k, v in raw.items() if k not in ("inv_date", "warehouse_code")):
+            total -= 1                  # only the pre-filled date / warehouse: an empty row, not a line
             continue
         try:
             g = checker.check(raw)
@@ -580,15 +567,13 @@ async def upload_check(file: UploadFile = File(...), db: Session = Depends(get_d
 def _apply_scope(q, scope, active: bool = True):
     # withdrawn lines are left out of every view, total and export (active=False shows only those)
     q = q.filter(InventoryEntry.is_active.is_(active))
-    # a viewer sees his store's stock from every warehouse, not only those mapped today
-    if scope["warehouses"] is not None and not scope.get("all_warehouses"):
+    # an operator sees only the lines of his own warehouse(s); viewers and IT Admin see every warehouse
+    if scope["warehouses"] is not None:
         q = q.filter(InventoryEntry.warehouse_code.in_(list(scope["warehouses"]) or [""]))
-    if scope["stores"] is not None:
-        q = q.filter(InventoryEntry.store_code.in_(list(scope["stores"]) or [""]))
     return q
 
 
-def _filtered(db, scope, date_from: date, date_to: date, warehouses: Optional[str], stores: Optional[str], max_days: int,
+def _filtered(db, scope, date_from: date, date_to: date, warehouses: Optional[str], max_days: int,
               active: bool = True):
     if date_to < date_from:
         raise HTTPException(status_code=400, detail="'To' date is before 'From' date")
@@ -599,9 +584,6 @@ def _filtered(db, scope, date_from: date, date_to: date, warehouses: Optional[st
     wl = [w.strip().upper() for w in (warehouses or "").split(",") if w.strip()]
     if wl:
         q = q.filter(InventoryEntry.warehouse_code.in_(wl))
-    sl = [c.strip().upper() for c in (stores or "").split(",") if c.strip()]
-    if sl:
-        q = q.filter(InventoryEntry.store_code.in_(sl))
     return q
 
 
@@ -611,15 +593,13 @@ def _as_viewer(scope: dict, as_viewer: bool) -> bool:
     return scope["kind"] == "viewer" or (scope["kind"] == "admin" and bool(as_viewer))
 
 
-def _row(e: InventoryEntry, wh_names: dict, store_names: dict, viewer: bool) -> dict:
+def _row(e: InventoryEntry, wh_names: dict, viewer: bool = False) -> dict:
     # sku_name is always the clean name (no rate / spacing). For operators and IT Admin the row also
     # carries sku_code and created_by as data the screens need (edit, "own line" test); the screens
     # never display the SKU code.
     base = {
         "id": e.id,
         "inv_date": e.inv_date.isoformat(),
-        "store_code": e.store_code,
-        "store_name": store_names.get(e.store_code) or "",
         "warehouse_name": e.warehouse_name or wh_names.get(e.warehouse_code, ""),
         "sku_name": clean_sku_name(e.sku_name) or e.sku_code,
         "quantity": e.quantity,
@@ -639,12 +619,56 @@ def _row(e: InventoryEntry, wh_names: dict, store_names: dict, viewer: bool) -> 
     return base
 
 
+def _viewer_rows(q, wh_names: dict) -> list:
+    """What a Blinkit viewer sees: ONE summed figure per date + warehouse + SKU (the lines behind it,
+    how many there were, who entered them and any batch stay with Bisleri). Newest date first."""
+    got = q.with_entities(
+        InventoryEntry.inv_date, InventoryEntry.warehouse_code, InventoryEntry.warehouse_name,
+        InventoryEntry.sku_code, InventoryEntry.sku_name,
+        func.coalesce(func.sum(InventoryEntry.quantity), 0),
+        func.max(func.coalesce(InventoryEntry.updated_at, InventoryEntry.created_at)),
+    ).group_by(InventoryEntry.inv_date, InventoryEntry.warehouse_code, InventoryEntry.warehouse_name,
+               InventoryEntry.sku_code, InventoryEntry.sku_name).all()
+    merged: dict = {}
+    for d, wc, wn, code, name, cases, upd in got:    # items that differ only in rate are one product
+        shown = clean_sku_name(name) or code
+        k = (d, wc, sku_key(shown))
+        m = merged.setdefault(k, {"inv_date": d, "warehouse_code": wc, "warehouse_name": wn or wh_names.get(wc, ""),
+                                  "sku_name": shown, "quantity": 0, "updated_at": None})
+        m["quantity"] += int(cases or 0)
+        if upd is not None and (m["updated_at"] is None or upd > m["updated_at"]):
+            m["updated_at"] = upd
+    return sorted(merged.values(), key=lambda r: (-r["inv_date"].toordinal(), r["warehouse_name"] or "", r["sku_name"]))
+
+
+def _viewer_out(r: dict) -> dict:
+    return {
+        "id": f"{r['inv_date'].isoformat()}|{r['warehouse_code']}|{sku_key(r['sku_name'])}",
+        "inv_date": r["inv_date"].isoformat(),
+        "warehouse_name": r["warehouse_name"],
+        "sku_name": r["sku_name"],
+        "quantity": r["quantity"],
+        "updated_at": r["updated_at"].isoformat() if r["updated_at"] else None,
+        "edited": False,
+    }
+
+
+def _no_data(db, q, warehouses: Optional[str]) -> list:
+    """Warehouses named in the filter that have no stock for the searched dates (for the screen's message)."""
+    wl = sorted({w.strip().upper() for w in (warehouses or "").split(",") if w.strip()})
+    if not wl:
+        return []
+    have = {w for (w,) in q.with_entities(InventoryEntry.warehouse_code).distinct().all()}
+    miss = [w for w in wl if w not in have]
+    names = _wh_names(db, miss)
+    return [{"code": w, "name": names.get(w) or ""} for w in miss]
+
+
 @router.get("/entries")
 def list_entries(
     date_from: date = Query(...),
     date_to: date = Query(...),
     warehouses: Optional[str] = Query(None, max_length=2000),
-    stores: Optional[str] = Query(None, max_length=2000),
     as_viewer: bool = Query(False),
     withdrawn: bool = Query(False),          # operators / IT Admin: show the withdrawn lines instead
     page: int = Query(1, ge=1),
@@ -655,18 +679,25 @@ def list_entries(
     scope = user_scope(db, current_user)
     if withdrawn and scope["kind"] == "viewer":
         raise HTTPException(status_code=403, detail="Withdrawn lines are not available for your role")
-    q = _filtered(db, scope, date_from, date_to, warehouses, stores, MAX_SEARCH_DAYS, active=not withdrawn)
+    q = _filtered(db, scope, date_from, date_to, warehouses, MAX_SEARCH_DAYS, active=not withdrawn)
+    viewer = _as_viewer(scope, as_viewer)
+    no_data = _no_data(db, q, warehouses)
+    if viewer:
+        allv = _viewer_rows(q, _wh_names(db))
+        total_cases = sum(r["quantity"] for r in allv)
+        part = allv[(page - 1) * page_size: page * page_size]
+        return {"total": len(allv), "total_cases": total_cases, "page": page, "page_size": page_size,
+                "results": [_viewer_out(r) for r in part], "no_data_warehouses": no_data}
     total, cases = q.with_entities(func.count(InventoryEntry.id),
                                    func.coalesce(func.sum(InventoryEntry.quantity), 0)).one()
     rows = q.order_by(InventoryEntry.inv_date.desc(), InventoryEntry.created_at.desc(), InventoryEntry.id.desc()) \
         .offset((page - 1) * page_size).limit(page_size).all()
     names = _wh_names(db, {r.warehouse_code for r in rows if not r.warehouse_name})
-    snames = _store_names(db, {r.store_code for r in rows})
-    viewer = _as_viewer(scope, as_viewer)
     return {
         "total": int(total or 0), "total_cases": int(cases or 0),
         "page": page, "page_size": page_size,
-        "results": [_row(r, names, snames, viewer) for r in rows],
+        "results": [_row(r, names, False) for r in rows],
+        "no_data_warehouses": no_data,
     }
 
 
@@ -676,7 +707,6 @@ def export_entries(
     date_from: date = Query(...),
     date_to: date = Query(...),
     warehouses: Optional[str] = Query(None, max_length=2000),
-    stores: Optional[str] = Query(None, max_length=2000),
     as_viewer: bool = Query(False),
     db: Session = Depends(get_db),
     current_user: UsersMaster = Depends(get_current_user),
@@ -686,36 +716,36 @@ def export_entries(
     from openpyxl.styles import Font, PatternFill
 
     scope = user_scope(db, current_user)
-    q = _filtered(db, scope, date_from, date_to, warehouses, stores, MAX_EXPORT_DAYS)
+    q = _filtered(db, scope, date_from, date_to, warehouses, MAX_EXPORT_DAYS)
     viewer = _as_viewer(scope, as_viewer)
     names = _wh_names(db)
-    snames = _store_names(db)
     if viewer:
-        heads = ["Date", "Store Code", "Store Name", "BIPL Warehouse Name", "SKU Name", "Quantity (cases)",
-                 "Updated Date & Time"]
+        heads = ["Date", "BIPL Warehouse Name", "SKU Name", "Cases/Jars", "Updated Date & Time"]
     else:
-        heads = ["Date", "Store Code", "Store Name", "BIPL Warehouse Code", "BIPL Warehouse Name",
-                 "SKU Name", "Quantity (cases)", "Batch", "Mfg. Date", "Entered By", "Updated Date & Time"]
+        heads = ["Date", "BIPL Warehouse Code", "BIPL Warehouse Name",
+                 "SKU Name", "Cases/Jars", "Batch", "Mfg. Date", "Entered By", "Updated Date & Time"]
+
+    def stamp(ca):
+        if ca is not None and ca.tzinfo is None:
+            ca = ca.replace(tzinfo=ZoneInfo("UTC"))
+        return ca.astimezone(IST).strftime("%d/%m/%Y %H:%M") if ca else None
     try:
         wb = Workbook(); ws = wb.active; ws.title = "Inventory"
         ws.append(heads)
         for c in ws[1]:
             c.font = Font(bold=True, color="FFFFFF"); c.fill = PatternFill("solid", fgColor="0F6B46")
-        q = q.order_by(InventoryEntry.inv_date.desc(), InventoryEntry.created_at.desc())
-        for e in q.yield_per(2000):
-            ca = e.updated_at or e.created_at
-            if ca is not None and ca.tzinfo is None:
-                ca = ca.replace(tzinfo=ZoneInfo("UTC"))
-            upd = ca.astimezone(IST).strftime("%d/%m/%Y %H:%M") if ca else None
-            d = e.inv_date.strftime("%d/%m/%Y")
-            whn = e.warehouse_name or names.get(e.warehouse_code, "")
-            sn = snames.get(e.store_code) or ""
-            if viewer:
-                ws.append([d, e.store_code, sn, whn, clean_sku_name(e.sku_name) or e.sku_code, e.quantity, upd])
-            else:
-                ws.append([d, e.store_code, sn, e.warehouse_code, whn,
+        if viewer:
+            for r in _viewer_rows(q, names):
+                ws.append([r["inv_date"].strftime("%d/%m/%Y"), r["warehouse_name"], r["sku_name"], r["quantity"],
+                           stamp(r["updated_at"])])
+        else:
+            q = q.order_by(InventoryEntry.inv_date.desc(), InventoryEntry.created_at.desc())
+            for e in q.yield_per(2000):
+                whn = e.warehouse_name or names.get(e.warehouse_code, "")
+                ws.append([e.inv_date.strftime("%d/%m/%Y"), e.warehouse_code, whn,
                            clean_sku_name(e.sku_name) or e.sku_code, e.quantity, e.product_batch_no,
-                           e.mfg_date.strftime("%d/%m/%Y") if e.mfg_date else None, e.created_by, upd])
+                           e.mfg_date.strftime("%d/%m/%Y") if e.mfg_date else None, e.created_by,
+                           stamp(e.updated_at or e.created_at)])
         ws.freeze_panes = "A2"
         ws.auto_filter.ref = ws.dimensions
         for i in range(1, len(heads) + 1):
@@ -731,10 +761,10 @@ def export_entries(
     )
 
 
-# ── Duplicate check before Submit All ─────────────────────────────────────────
-# Stock is "held on a date", so the same date + store + warehouse + SKU twice is
-# probably a mistake (double click, file uploaded twice). The screen asks first;
-# if the operator accepts, both lines are saved and both are counted.
+# ── Add-up check before Submit All ────────────────────────────────────────────
+# The same SKU is often added several times a day, and the quantities add up. The screen asks first and
+# shows what is already saved today and the total after adding; if the operator accepts, every line is
+# saved as its own row and the audit trail gets a fixed sentence (see submit_batch). Batch plays no part.
 @router.post("/batches/duplicates")
 def check_duplicates(payload: BatchIn, db: Session = Depends(get_db),
                      current_user: UsersMaster = Depends(get_current_user)):
@@ -750,42 +780,44 @@ def check_duplicates(payload: BatchIn, db: Session = Depends(get_db),
             g = checker.check(ln.model_dump())
         except ValueError:
             continue                      # invalid lines are reported by Submit All itself
-        items.append((i, (g["inv_date"], g["store_code"], g["warehouse_code"], sku_key(g["sku_name"])), g))
+        items.append((i, (g["inv_date"], g["warehouse_code"], sku_key(g["sku_name"])), g))
     if not items:
         return {"duplicates": []}
     q = db.query(InventoryEntry).filter(
         InventoryEntry.is_active.is_(True),
         InventoryEntry.inv_date.in_({date.fromisoformat(k[0]) for _, k, _ in items}),
-        InventoryEntry.store_code.in_({k[1] for _, k, _ in items}),
-        InventoryEntry.warehouse_code.in_({k[2] for _, k, _ in items}),
+        InventoryEntry.warehouse_code.in_({k[1] for _, k, _ in items}),
     ).order_by(InventoryEntry.created_at.desc(), InventoryEntry.id.desc())
     saved: dict = {}
     for e in q.all():       # same product = same clean name (items that differ only in rate are one product)
-        saved.setdefault((e.inv_date.isoformat(), e.store_code, e.warehouse_code, sku_key(e.sku_name)), []).append(e)
+        saved.setdefault((e.inv_date.isoformat(), e.warehouse_code, sku_key(e.sku_name)), []).append(e)
     groups: dict = {}
-    for i, k, _ in items:
-        groups.setdefault(k, []).append(i)
+    for i, k, g in items:
+        groups.setdefault(k, []).append((i, g["quantity"]))
     out = []
     for i, k, g in items:
-        sv, same = saved.get(k, []), [x for x in groups[k] if x != i]
+        sv = saved.get(k, [])
+        same = [x for x, _ in groups[k] if x != i]
         if not sv and not same:
             continue
+        saved_total = sum(e.quantity for e in sv)
         out.append({
-            "index": i, "inv_date": g["inv_date"], "store_code": g["store_code"], "store_name": g["store_name"],
+            "index": i, "inv_date": g["inv_date"],
             "warehouse_code": g["warehouse_code"], "warehouse_name": g["warehouse_name"],
-            "sku_code": g["sku_code"], "sku_name": g["sku_name"], "quantity": g["quantity"],
-            "also_in_list": same,         # other line numbers of this submission with the same key
+            "sku_name": g["sku_name"], "quantity": g["quantity"],
+            "also_in_list": same,         # other line numbers of this submission with the same SKU
+            "saved_total": saved_total,   # cases/jars already saved today for this warehouse + SKU
+            "total_after": saved_total + sum(qq for _, qq in groups[k]),   # after every line of this SKU in the list
             "saved": [{"id": e.id, "quantity": e.quantity, "created_by": e.created_by,
-                       "created_at": e.created_at.isoformat() if e.created_at else None,
-                       "batch_no": e.product_batch_no} for e in sv[:5]],
+                       "created_at": e.created_at.isoformat() if e.created_at else None} for e in sv[:5]],
         })
     return {"duplicates": out}
 
 
 # ── Edit / withdraw a saved line, with history (30 Nov 2026) ──────────────────
 HISTORY_LABELS = {
-    "inv_date": "Date", "warehouse_code": "BIPL warehouse", "store_code": "Blinkit store", "sku_code": "SKU",
-    "quantity": "Cases", "product_batch_no": "Batch", "mfg_date": "Mfg. date", "is_active": "Active",
+    "inv_date": "Date", "warehouse_code": "BIPL warehouse", "sku_code": "SKU",
+    "quantity": "Cases/Jars", "product_batch_no": "Batch", "mfg_date": "Mfg. date", "is_active": "Active",
 }
 
 
@@ -803,15 +835,16 @@ def _need_reason(reason) -> str:
     return r[:500]
 
 
-def _own_active_entry(db: Session, current_user: UsersMaster, entry_id: int):
+def _warehouse_active_entry(db: Session, current_user: UsersMaster, entry_id: int):
+    """A saved line the operator may change: any active line of a warehouse assigned to him."""
     scope = user_scope(db, current_user)
     if scope["kind"] != "operator":
         raise HTTPException(status_code=403, detail="Only Bisleri Inventory Operators can change saved lines")
     e = db.query(InventoryEntry).filter(InventoryEntry.id == entry_id).first()
     if not e or not e.is_active:
         raise HTTPException(status_code=404, detail="Line not found (it may already be withdrawn)")
-    if e.created_by != current_user.username:
-        raise HTTPException(status_code=403, detail="You can only change lines you entered yourself")
+    if e.warehouse_code not in scope["warehouses"]:
+        raise HTTPException(status_code=403, detail="This line belongs to a warehouse that is not assigned to you")
     return scope, e
 
 
@@ -819,7 +852,6 @@ class EntryEdit(BaseModel):
     reason: str
     inv_date: Optional[str] = None
     warehouse_code: Optional[str] = None
-    store_code: Optional[str] = None
     sku_code: Optional[str] = None
     quantity: Optional[float] = None
     batch_no: Optional[str] = None        # empty clears it
@@ -836,7 +868,7 @@ def edit_entry(entry_id: int, payload: EntryEdit, db: Session = Depends(get_db),
                current_user: UsersMaster = Depends(get_current_user)):
     """Change a saved line (only the fields sent). A reason is required; the old and new
     value of every changed field go to inventory_entry_history."""
-    scope, e = _own_active_entry(db, current_user, entry_id)
+    scope, e = _warehouse_active_entry(db, current_user, entry_id)
     reason = _need_reason(payload.reason)
     sent = payload.model_fields_set
     checker = _Checker(db, scope)
@@ -847,14 +879,11 @@ def edit_entry(entry_id: int, payload: EntryEdit, db: Session = Depends(get_db),
             if not d:
                 raise ValueError("Date is missing")
             if d != e.inv_date:
-                if d < checker.today:
-                    raise ValueError("Date is in the past — only today or a future date is allowed")
-                new_date = d
-        store, wh = e.store_code, e.warehouse_code
+                raise ValueError("The date of a saved line cannot be changed")
+        wh = e.warehouse_code
         want_wh = (payload.warehouse_code or "").strip().upper() if "warehouse_code" in sent else wh
-        want_st = (payload.store_code or "").strip().upper() if "store_code" in sent else store
-        if want_wh != wh or want_st != store:       # an unchanged pair is not re-checked against today's mapping
-            store, wh = checker.wh_store(want_st, want_wh)
+        if want_wh != wh:
+            wh = checker.wh(want_wh)
         sku_code, sku_name = e.sku_code, e.sku_name
         if "sku_code" in sent and (payload.sku_code or "").strip() != e.sku_code:
             new_code, new_name = checker.sku(payload.sku_code, None)
@@ -871,22 +900,22 @@ def edit_entry(entry_id: int, payload: EntryEdit, db: Session = Depends(get_db),
     except ValueError as ex:
         raise HTTPException(status_code=400, detail=str(ex))
 
-    old = {"inv_date": e.inv_date, "warehouse_code": e.warehouse_code, "store_code": e.store_code,
+    old = {"inv_date": e.inv_date, "warehouse_code": e.warehouse_code,
            "sku_code": e.sku_code, "quantity": e.quantity, "product_batch_no": e.product_batch_no,
            "mfg_date": e.mfg_date}
-    new = {"inv_date": new_date, "warehouse_code": wh, "store_code": store, "sku_code": sku_code,
+    new = {"inv_date": new_date, "warehouse_code": wh, "sku_code": sku_code,
            "quantity": qty, "product_batch_no": batch, "mfg_date": mfg}
     changes = [(f, _hv(old[f]), _hv(new[f])) for f in new if _hv(old[f]) != _hv(new[f])]
     if not changes:
         raise HTTPException(status_code=400, detail="Nothing was changed")
-    if not payload.allow_duplicate and any(f in ("inv_date", "warehouse_code", "store_code", "sku_code") for f, _, _ in changes):
+    if not payload.allow_duplicate and any(f in ("inv_date", "warehouse_code", "sku_code") for f, _, _ in changes):
         twins = [t for t in db.query(InventoryEntry).filter(
             InventoryEntry.is_active.is_(True), InventoryEntry.id != e.id, InventoryEntry.inv_date == new_date,
-            InventoryEntry.store_code == store, InventoryEntry.warehouse_code == wh,
+            InventoryEntry.warehouse_code == wh,
         ).all() if sku_key(t.sku_name) == sku_key(sku_name)]
         if twins:
             raise HTTPException(status_code=409, detail={
-                "message": "A line for the same date, store, warehouse and SKU is already saved.",
+                "message": "A line for the same date, warehouse and SKU is already saved. Saving this change adds the quantities up.",
                 "duplicates": [{"id": t.id, "quantity": t.quantity, "created_by": t.created_by} for t in twins[:5]],
             })
     try:
@@ -894,7 +923,7 @@ def edit_entry(entry_id: int, payload: EntryEdit, db: Session = Depends(get_db),
         for f, o, n in changes:
             db.add(InventoryEntryHistory(entry_id=e.id, change_ref=ref, action="edit", field_name=f,
                                          old_value=o, new_value=n, reason=reason, changed_by=current_user.username))
-        e.inv_date, e.store_code, e.warehouse_code = new_date, store, wh
+        e.inv_date, e.warehouse_code = new_date, wh
         e.sku_code, e.sku_name, e.quantity = sku_code, sku_name, qty
         e.product_batch_no, e.mfg_date = batch, mfg
         if wh != old["warehouse_code"]:
@@ -911,7 +940,7 @@ def edit_entry(entry_id: int, payload: EntryEdit, db: Session = Depends(get_db),
         db.rollback()
         raise internal_error("Could not save the change", ex)
     return {"saved": True, "changed": [f for f, _, _ in changes],
-            "entry": _row(e, _wh_names(db, [e.warehouse_code]), _store_names(db, [e.store_code]), False)}
+            "entry": _row(e, _wh_names(db, [e.warehouse_code]), False)}
 
 
 @router.post("/entries/{entry_id}/withdraw")
@@ -919,7 +948,7 @@ def withdraw_entry(entry_id: int, payload: EntryWithdraw, db: Session = Depends(
                    current_user: UsersMaster = Depends(get_current_user)):
     """Withdraw a saved line: it stays in the database and its history, but is left out of
     every view, total and export."""
-    _, e = _own_active_entry(db, current_user, entry_id)
+    _, e = _warehouse_active_entry(db, current_user, entry_id)
     reason = _need_reason(payload.reason)
     try:
         db.add(InventoryEntryHistory(entry_id=e.id, change_ref=str(uuid.uuid4()), action="withdraw",
@@ -928,7 +957,7 @@ def withdraw_entry(entry_id: int, payload: EntryWithdraw, db: Session = Depends(
         e.is_active = False
         e.updated_by, e.updated_at = current_user.username, func.now()
         audit(db, current_user.username, "inventory_line_withdrawn", None,
-              {"summary": f"line {e.id}: {e.inv_date.isoformat()} {e.store_code} {e.warehouse_code} {clean_sku_name(e.sku_name) or e.sku_code} — {e.quantity} case(s)",
+              {"summary": f"line {e.id}: {e.inv_date.isoformat()} {e.warehouse_code} {clean_sku_name(e.sku_name) or e.sku_code} — {e.quantity} cases/jars",
                "entry_id": e.id}, reason)
         db.commit()
     except Exception as ex:
@@ -944,7 +973,7 @@ def entry_history(entry_id: int, db: Session = Depends(get_db), current_user: Us
     if scope["kind"] not in ("operator", "admin"):
         raise HTTPException(status_code=403, detail="The change history is not available for your role")
     e = db.query(InventoryEntry).filter(InventoryEntry.id == entry_id).first()
-    if not e:
+    if not e or (scope["warehouses"] is not None and e.warehouse_code not in scope["warehouses"]):
         raise HTTPException(status_code=404, detail="Line not found")
     cat = _catalog(db)
     rows = db.query(InventoryEntryHistory).filter(InventoryEntryHistory.entry_id == entry_id) \
@@ -959,9 +988,20 @@ def entry_history(entry_id: int, db: Session = Depends(get_db), current_user: Us
         ev["changes"].append({"field": r.field_name, "label": HISTORY_LABELS.get(r.field_name, r.field_name),
                               "old": cat.display(r.old_value) if is_sku and r.old_value else r.old_value,
                               "new": cat.display(r.new_value) if is_sku and r.new_value else r.new_value})
+    # the same SKU saved earlier the same day for this warehouse: this line was ADDED to it
+    earlier = [t for t in db.query(InventoryEntry).filter(
+        InventoryEntry.is_active.is_(True), InventoryEntry.inv_date == e.inv_date,
+        InventoryEntry.warehouse_code == e.warehouse_code, InventoryEntry.id < e.id,
+    ).all() if sku_key(t.sku_name) == sku_key(e.sku_name)]
+    note = None
+    if earlier:
+        before = sum(t.quantity for t in earlier)
+        note = (f"Added {e.quantity} cases/jars to {before} already saved earlier that day. "
+                f"Total then: {before + e.quantity}.")
     return {
-        "entry": _row(e, _wh_names(db, [e.warehouse_code]), _store_names(db, [e.store_code]), False),
+        "entry": _row(e, _wh_names(db, [e.warehouse_code]), False),
         "created_by": e.created_by, "created_at": e.created_at.isoformat() if e.created_at else None,
+        "added_note": note,
         "events": list(events.values()),
     }
 
@@ -973,15 +1013,14 @@ def sku_summary(
     date_to: date = Query(...),
     on_date: Optional[date] = Query(None),
     warehouses: Optional[str] = Query(None, max_length=2000),
-    stores: Optional[str] = Query(None, max_length=2000),
     as_viewer: bool = Query(False),
     db: Session = Depends(get_db),
     current_user: UsersMaster = Depends(get_current_user),
 ):
-    """Cases per SKU for the current filters on one date. Stock is held on a date, so days are
+    """Cases/Jars per SKU for the current filters on one date. Stock is held on a date, so days are
     never added together: the date defaults to the latest date in the search."""
     scope = user_scope(db, current_user)
-    q = _filtered(db, scope, date_from, date_to, warehouses, stores, MAX_SEARCH_DAYS)
+    q = _filtered(db, scope, date_from, date_to, warehouses, MAX_SEARCH_DAYS)
     dates = [d for (d,) in q.with_entities(InventoryEntry.inv_date).distinct()
              .order_by(InventoryEntry.inv_date.desc()).all()]
     if not dates:

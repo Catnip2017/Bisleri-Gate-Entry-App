@@ -66,11 +66,11 @@ export function accessPreview(roles, { warehouse, locations = [], department, co
   if (has('Co Packer')) yes.push(`Co Packer sessions — ${copacker || 'their location'}`);
   const invWh = inventory?.warehouses?.length ? inventory.warehouses.join(', ') : 'selected warehouses';
   if (has('Bisleri Inventory Operator')) {
-    yes.push(`Blinkit Inventory Portal: Dashboard, Entry (manual + Excel upload) — ${invWh}, for the Blinkit stores mapped to them`);
-    yes.push('Inventory View / History + Excel export — the same warehouses and mapped stores');
+    yes.push(`Blinkit Inventory Portal: Dashboard, Entry (manual + Excel upload) — ${invWh}`);
+    yes.push('Inventory View / History + Excel export — the same warehouse(s); can edit or withdraw lines of those warehouses (reason required)');
   }
   if (has('Blinkit Inventory Viewer')) {
-    yes.push(`Blinkit Inventory Portal: View / History + Excel export (read-only) — store ${inventory?.store_code || '(not chosen)'}, from every warehouse mapped to it`);
+    yes.push('Blinkit Inventory Portal: View / History + Excel export (read-only) — all warehouses, one summed row per warehouse, SKU and date');
   }
   const no = has('IT Admin') ? [] : ['Admin Hub, User Management'];
   return { yes, no };

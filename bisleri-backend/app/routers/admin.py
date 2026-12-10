@@ -45,7 +45,7 @@ def _snap(db: Session, user: UsersMaster) -> dict:
     # Inventory tables are only touched for portal roles (they may not exist yet).
     if {INVENTORY_OPERATOR, INVENTORY_VIEWER} & set(normalize_roles(user.role)):
         acc = inventory_get_access(db, user.username)
-        out.update({"inventory_warehouses": acc["warehouses"], "inventory_store": acc["store_code"]})
+        out.update({"inventory_warehouses": acc["warehouses"]})
     return out
 
 # Set up logging
@@ -291,13 +291,25 @@ def list_users(
     roles = normalize_roles(current_user.role)
     if "itadmin" not in roles:
         raise HTTPException(status_code=403, detail="Only ITAdmins can list users")
-    return (
+    users = (
         db.query(UsersMaster)
         .order_by(UsersMaster.username)
         .offset(skip)
         .limit(limit)
         .all()
     )
+    # Bisleri operators: show their warehouse "Code — Name" in the list (10 Dec 2026).
+    try:
+        from app.models.inventory import InventoryOperatorWarehouse
+        names = {c: n for (c, n) in db.query(LocationMaster.warehouse_code, LocationMaster.warehouse_name).all()}
+        wh = {}
+        for u, w in db.query(InventoryOperatorWarehouse.username, InventoryOperatorWarehouse.warehouse_code).all():
+            wh.setdefault(u, []).append(f"{w} — {names[w]}" if names.get(w) else w)
+        for u in users:
+            u.inventory_warehouses = sorted(wh.get(u.username, [])) or None
+    except SQLAlchemyError:  # inventory tables not created yet
+        db.rollback()
+    return users
 
 # ✅ Get User
 @router.get("/user/{username}", response_model=UserResponse)
@@ -629,9 +641,7 @@ def put_inventory_access(
     inventory_set_access(db, username, user.role, payload.warehouses, payload.store_code)
     db.flush()
     after = inventory_get_access(db, username)
-    # only what is stored for the user is audited (derived lists follow the mapping)
-    changes = diff({k: before[k] for k in ("warehouses", "store_code")},
-                   {k: after[k] for k in ("warehouses", "store_code")})
+    changes = diff({"warehouses": before["warehouses"]}, {"warehouses": after["warehouses"]})
     if changes:
         audit(db, current_user.username, "inventory_access_changed", username, {"changes": changes},
               _reason(x_audit_reason), client_ip(request))

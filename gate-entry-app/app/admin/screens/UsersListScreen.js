@@ -282,7 +282,7 @@ export default function UsersListScreen({ onOpenUser, onRegister }) {
               const active = u.is_active !== false;
               const d = daysSinceLogin(u.last_login);
               const stale = active && (d === null || d >= 90);
-              const scope = u.warehouse_code || u.copacker_location ||
+              const scope = u.warehouse_code || (u.inventory_warehouses && u.inventory_warehouses.length ? u.inventory_warehouses.join('; ') : '') || u.copacker_location ||
                 (u.department ? `${u.gate_pass_location || ''}${u.gate_pass_location ? ' · ' : ''}${u.department}` : '') || '—';
               return (
                 <TouchableOpacity key={u.username} style={S.tr} onPress={() => onOpenUser(u)}

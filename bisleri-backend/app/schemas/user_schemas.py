@@ -25,13 +25,13 @@ class UserCreate(BaseModel):
     department: Optional[str] = None
     gate_pass_locations: Optional[List[GatePassLocationAssignment]] = None
     # Blinkit Inventory Portal mapping (26 Nov 2026)
-    inventory_warehouses: Optional[List[str]] = None   # operator only; the stores follow from the warehouse/store mapping
-    store_code: Optional[str] = None                   # viewer only (blinkit_store_master.store_code)
+    inventory_warehouses: Optional[List[str]] = None   # operator only: the BIPL warehouse(s) he enters stock for
+    store_code: Optional[str] = None                   # no longer used (accepted from older clients, ignored)
 
 
 class InventoryAccessUpdate(BaseModel):
     warehouses: List[str] = []          # operator only
-    store_code: Optional[str] = None    # viewer only
+    store_code: Optional[str] = None    # no longer used (ignored)
 
 class UserResponse(BaseModel):
     username: str
@@ -45,6 +45,7 @@ class UserResponse(BaseModel):
     phone_number: Optional[str] = None
     copacker_location: Optional[str] = None
     last_login: Optional[datetime] = None
+    inventory_warehouses: Optional[List[str]] = None   # Bisleri operators: their warehouses as "CODE - Name" (list screen)
 
     class Config:
         from_attributes = True

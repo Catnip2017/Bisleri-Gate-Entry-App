@@ -58,7 +58,7 @@ def world():
         "sa1": dict(role="securityadmin", warehouse_code="WH1", site_code="MUM"),
         "gc1": dict(role="gatepasscreator", department="IT", gate_pass_locations=gp),
         "op1": dict(role="bisleriinventoryoperator", inventory_warehouses=["WH1"]),
-        "bv1": dict(role="blinkitinventoryviewer", store_code="S1"),
+        "bv1": dict(role="blinkitinventoryviewer"),
     }
     for i, (u, extra) in enumerate(users.items()):
         r = c.post("/register", headers={**adm, "X-Audit-Reason": "test"},
@@ -79,7 +79,7 @@ def world():
     assert r.status_code == 201, r.text
     pass_id = r.json()["id"]
     assert c.post("/inventory/batches", headers=tokens["op1"], json={"lines": [
-        {"inv_date": IST_TODAY, "store_code": "S1", "warehouse_code": "WH1", "sku_code": "SKU1", "quantity": 5}]}).status_code == 200
+        {"inv_date": IST_TODAY, "warehouse_code": "WH1", "sku_code": "SKU1", "quantity": 5}]}).status_code == 200
     entry_id = db.execute(text("SELECT MIN(id) FROM inventory_entries")).scalar()
     db.close()
     subs = {"vehicle_no": "MH01AB1234", "username": "sg1", "gate_entry_no": "X", "pass_id": str(pass_id),
