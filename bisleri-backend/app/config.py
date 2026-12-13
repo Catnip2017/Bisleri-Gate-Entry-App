@@ -1,3 +1,5 @@
+import re
+
 from pydantic_settings import BaseSettings
 from pydantic import Field
 
@@ -136,12 +138,44 @@ class Settings(BaseSettings):
     PSD_FOLDER: str = Field(default="", env="PSD_FOLDER")
     GUIDES_FOLDER: str = Field(default="", env="GUIDES_FOLDER")
 
+    # Browser addresses allowed to call the API (CORS), comma separated, e.g.
+    #   https://opshub.bisleri.com:19000
+    # Production: ONLY the final https address (Nginx serves the web app and /api from it).
+    # Development: the localhost addresses. A wildcard (*) is refused - the API uses
+    # credentials. Nothing set = localhost addresses only (never a wide-open list).
+    CORS_ORIGINS: str = Field(
+        default="http://localhost:9001,http://127.0.0.1:9001,http://localhost:8081,http://127.0.0.1:8081,"
+                "http://localhost:8082,http://127.0.0.1:8082",
+        env="CORS_ORIGINS",
+    )
+
     GRAPH_TENANT_ID: str = Field(default="", env="GRAPH_TENANT_ID")
     GRAPH_CLIENT_ID: str = Field(default="", env="GRAPH_CLIENT_ID")
     GRAPH_CLIENT_SECRET: str = Field(default="", env="GRAPH_CLIENT_SECRET")
     ALERT_SENDER_MAILBOX: str = Field(default="", env="ALERT_SENDER_MAILBOX")
 
+    @property
+    def cors_origin_list(self) -> list:
+        return parse_cors_origins(self.CORS_ORIGINS)
+
     class Config:
         env_file = ".env"
+
+
+def parse_cors_origins(raw: str) -> list:
+    """'a, b/' -> ['a', 'b']. Each entry must be http(s)://host[:port]; a wildcard is refused."""
+    out = []
+    for part in (raw or "").split(","):
+        o = part.strip().rstrip("/")
+        if not o:
+            continue
+        if o == "*" or "*" in o:
+            raise ValueError("CORS_ORIGINS must list exact addresses, not a wildcard")
+        if not re.fullmatch(r"https?://[A-Za-z0-9.\-]+(:\d{1,5})?", o):
+            raise ValueError(f"CORS_ORIGINS entry '{o}' must look like https://host or https://host:port")
+        if o not in out:
+            out.append(o)
+    return out
+
 
 settings = Settings()

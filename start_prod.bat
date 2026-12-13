@@ -1,9 +1,11 @@
 @echo off
 REM ==========================================================================
-REM  Bisleri Ops Hub - start on the PRODUCTION server (26 Nov 2026)
-REM  Paths come from this file's folder. Nginx (TLS) forwards:
-REM     /api/*  -> 127.0.0.1:%BACKEND_PORT%   (backend)
-REM     /*      -> 127.0.0.1:%FRONTEND_PORT%  (web app)
+REM  Bisleri Ops Hub - start on the PRODUCTION server (26 Nov 2026,
+REM  web app served as plain files since 10 Dec 2026)
+REM  Paths come from this file's folder. Nginx (TLS) serves:
+REM     /api/*  -> 127.0.0.1:%BACKEND_PORT%   (backend, started here)
+REM     /*      -> gate-entry-app\dist        (web app files made by build_web.bat)
+REM  There is no Expo / Node window any more: after "git pull" run build_web.bat.
 REM  Backend runs WITHOUT --reload and with ONE worker, so the scheduled jobs
 REM  (syncs, nightly dormant-account check) run exactly once.
 REM ==========================================================================
@@ -11,7 +13,6 @@ setlocal EnableExtensions
 
 REM ---- settings ------------------------------------------------------------
 set "BACKEND_PORT=8000"
-set "FRONTEND_PORT=8081"
 REM  CONDA_ENV empty = use bisleri-backend\venv; or e.g. set "CONDA_ENV=watsonx"
 set "CONDA_ENV="
 REM -------------------------------------------------------------------------
@@ -25,8 +26,17 @@ if not exist "%BACKEND%\.env" (
   echo bisleri-backend\.env is missing - run setup.bat first.
   pause & exit /b 1
 )
+if not exist "%FRONTEND%\dist\index.html" (
+  echo gate-entry-app\dist is missing - run build_web.bat first ^(it builds the web app Nginx serves^).
+  pause & exit /b 1
+)
 findstr /i /r "^ENABLE_DOCS *= *true" "%BACKEND%\.env" >nul && (
   echo WARNING: ENABLE_DOCS=true in bisleri-backend\.env - API docs are exposed. Set it to false for production.
+  echo.
+)
+findstr /i /r "^CORS_ORIGINS *=" "%BACKEND%\.env" >nul || (
+  echo WARNING: CORS_ORIGINS is not set in bisleri-backend\.env - only the localhost addresses are allowed.
+  echo          Production: CORS_ORIGINS=https://opshub.bisleri.com:19000
   echo.
 )
 
@@ -45,5 +55,4 @@ echo Database changes are NOT applied automatically - run "alembic upgrade head"
 echo.
 
 start "Ops Hub PROD - backend" cmd /k "%ACTIVATE% && cd /d "%BACKEND%" && uvicorn app.main:app --host 127.0.0.1 --port %BACKEND_PORT% --workers 1 --proxy-headers --forwarded-allow-ips=127.0.0.1"
-start "Ops Hub PROD - web app" cmd /k "cd /d "%FRONTEND%" && npx expo start --web --no-dev --minify --host localhost --port %FRONTEND_PORT%"
 endlocal

@@ -8,3 +8,8 @@ expo-env.d.ts
 # Environment variables — never commit .env (contains server IPs)
 # Commit only .env.example as a template
 .env
+
+# Production web build (made by build_web.bat in the project folder)
+dist/
+dist_new/
+dist_previous/

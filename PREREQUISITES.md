@@ -17,16 +17,17 @@ Network: the backend must reach the PostgreSQL server(s) in `.env` (`bisleri_eco
 `RPA_Automation`, `Bisleri_dashboard`, `Bisleri_01`). Package installs need internet
 (or the company proxy) the first time.
 
-## The three files (all in the repo root)
+## The start-up files (all in the repo root)
 
 | File | Use it for | What it does |
 |---|---|---|
 | `setup.bat` | first time on a machine (or after a big pull) | checks the applications above, creates the Python environment, installs backend + frontend packages, creates `.env` files from the examples, optionally prepares the database and the first IT Admin |
 | `start_local.bat` | anyone who cloned the repo, for development | starts the backend (auto-reload) and the Expo dev server in two windows. Works from **wherever the repo was cloned** — every path is taken from the folder the `.bat` file sits in |
-| `start_prod.bat` | the production server | starts the backend (no reload, one worker so the scheduled jobs run once) and the web app, bound to `127.0.0.1` behind Nginx |
+| `build_web.bat` | the production server, after every `git pull` that changes `gate-entry-app` | builds the web app once into plain files (`gate-entry-app\dist`) with the production address `https://opshub.bisleri.com:19000/api` fixed in; the old build is kept in `dist_previous` |
+| `start_prod.bat` | the production server | starts the backend (no reload, one worker so the scheduled jobs run once), bound to `127.0.0.1` behind Nginx. The web app is **not** started: Nginx serves the files in `gate-entry-app\dist` (see `deploy\nginx_opshub.conf.example`) |
 
 Ports and the Python environment are set at the top of each `.bat` file
-(`BACKEND_PORT`, `FRONTEND_PORT`, `CONDA_ENV`). Leave `CONDA_ENV` empty to use
+(`BACKEND_PORT`, `FRONTEND_PORT` for local development, `CONDA_ENV`). Leave `CONDA_ENV` empty to use
 the `bisleri-backend\venv` that `setup.bat` creates, or set it to your conda
 environment name (for example `watsonx`).
 

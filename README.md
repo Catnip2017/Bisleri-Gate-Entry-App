@@ -386,8 +386,8 @@ ENABLE_DOCS=false
 Copy `.env.example` to `.env`. **Never commit `.env`.**
 
 ```env
-# Production (through Nginx)
-EXPO_PUBLIC_API_URL=https://<host>:19000/api
+# Production (through Nginx) - set inside build_web.bat (API_URL); the address is fixed into the build
+EXPO_PUBLIC_API_URL=https://opshub.bisleri.com:19000/api
 
 # Local development — use your PC's LAN IP, never localhost (tablets can't reach it)
 # EXPO_PUBLIC_API_URL=http://192.168.1.XX:8000
@@ -538,10 +538,12 @@ Bisleri Network
    Nginx (TLS)
       │
       ├── /api/*  →  FastAPI backend  (127.0.0.1:8000)
-      └── /*      →  Expo web app     (127.0.0.1:8081)
+      └── /*      →  web app files    (gate-entry-app/dist, made by build_web.bat)
 ```
 
-Nginx terminates TLS and strips the `/api/` prefix before forwarding to FastAPI — backend routes do not include `/api/`. The Expo web build is served for all non-API paths.
+Nginx terminates TLS and strips the `/api/` prefix before forwarding to FastAPI — backend routes do not include `/api/`. Since 10 Dec 2026 the production web app is **built once** (`build_web.bat` → `gate-entry-app/dist`) and Nginx serves those plain files for all non-API paths; no Expo / Node process runs on the server. After every `git pull` that changes `gate-entry-app`, run `build_web.bat` (the previous build stays in `dist_previous` for a quick rollback). `build_web.bat` always builds with `--clear`: Expo caches the address it finds, so without it a build could ship an old (for example Development) API address. A ready Nginx site is in `deploy/nginx_opshub.conf.example`.
+
+**CORS (10 Dec 2026):** the browser addresses allowed to call the API are listed in `CORS_ORIGINS` in `bisleri-backend/.env` (exact addresses, comma separated, no wildcard). Production: `CORS_ORIGINS=https://opshub.bisleri.com:19000`. Development: the localhost addresses (also the default when the line is missing). Only the methods GET, POST, PUT, PATCH, DELETE, OPTIONS and the headers Authorization, Content-Type and X-Audit-Reason are allowed.
 
 ---
 

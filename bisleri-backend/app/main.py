@@ -232,32 +232,15 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
     ref = log_exception(f"Unhandled error on {request.method} {request.url.path}")
     return JSONResponse(status_code=500, content={"detail": f"Internal server error (ref: {ref})"})
 
-# CORS - Allowed origins (dev: 8082, prod: 8081, server: nginx)
+# CORS (10 Dec 2026): the allowed browser addresses come from CORS_ORIGINS in .env, so each
+# environment lists only its own (Production: the one https address; Development: localhost).
+# Only the methods and headers the app really uses are allowed.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://192.168.1.56:9001",
-        "http://localhost:9001",
-        "http://127.0.0.1:9001",
-        "http://192.168.1.56:9081",
-        "http://127.0.0.1:9081",
-        "http://localhost:9081",
-        "http://localhost:8081",
-        "http://127.0.0.1:8081",
-        "http://localhost:8082",
-        "http://127.0.0.1:8082",
-        "http://192.168.1.56:8081",
-        "http://192.168.1.56:8082",
-        "http://123.63.20.237:8081",
-        # Add nginx proxy URLs
-        "https://srvhofortiems.bisleri.com:19000",
-        "https://123.63.20.237:19000",
-        "https://srvhofortiems.bisleri.com",
-        "https://123.63.20.237",
-    ],
+    allow_origins=_settings.cors_origin_list,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Audit-Reason"],
 )
 
 # Include routers
