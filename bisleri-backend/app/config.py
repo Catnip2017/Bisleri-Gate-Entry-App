@@ -69,6 +69,16 @@ class Settings(BaseSettings):
     ECOSYSTEM_SOURCE_DB_USER: str = Field(default="postgres", env="ECOSYSTEM_SOURCE_DB_USER")
     ECOSYSTEM_SOURCE_DB_PASSWORD: str = Field(default="", env="ECOSYSTEM_SOURCE_DB_PASSWORD")
 
+    # Which tables the 12-hourly copy from Bisleri_01 refreshes (app/ecosystem_sync/
+    # incremental_sync.py). Default true keeps the old behaviour (Development). In
+    # Production set insights_data and raw_materials_data to false once the new app is
+    # live: it owns those tables now, and the copy would otherwise write the Bisleri_01
+    # version over entries edited here within the last 48 hours. document_data stays true
+    # until the mfabric feed is repointed into bisleri_ecosystem.
+    ECOSYSTEM_SYNC_DOCUMENT_DATA: bool = Field(default=True, env="ECOSYSTEM_SYNC_DOCUMENT_DATA")
+    ECOSYSTEM_SYNC_INSIGHTS_DATA: bool = Field(default=True, env="ECOSYSTEM_SYNC_INSIGHTS_DATA")
+    ECOSYSTEM_SYNC_RAW_MATERIALS_DATA: bool = Field(default=True, env="ECOSYSTEM_SYNC_RAW_MATERIALS_DATA")
+
     # Temporary toggle for the dashboard ETL's Stage 1 source (see
     # app/dashboard/etl/connections.py). The mfabric_* tables in Bisleri_01
     # are a rolling ~7-day pipeline (flushed/refreshed by an external

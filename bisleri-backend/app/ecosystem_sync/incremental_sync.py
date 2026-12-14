@@ -20,6 +20,7 @@
 # doesn't hard-delete from these tables, so there's nothing to propagate.
 import logging
 
+from app.config import settings
 from app.ecosystem_sync.connections import get_source_connection, get_target_connection
 from app.ecosystem_sync.upsert import upsert_rows
 
@@ -95,7 +96,25 @@ def sync_raw_materials_data(source_conn, target_conn):
     return inserted, updated
 
 
+def _sync_plan():
+    """(table, sync function, switched on in .env) - see ECOSYSTEM_SYNC_* in config.py."""
+    return (
+        ("document_data", sync_document_data, settings.ECOSYSTEM_SYNC_DOCUMENT_DATA),
+        ("insights_data", sync_insights_data, settings.ECOSYSTEM_SYNC_INSIGHTS_DATA),
+        ("raw_materials_data", sync_raw_materials_data, settings.ECOSYSTEM_SYNC_RAW_MATERIALS_DATA),
+    )
+
+
 def run_ecosystem_incremental_sync():
+    plan = _sync_plan()
+    tables = [(name, fn) for name, fn, on in plan if on]
+    skipped = [name for name, _fn, on in plan if not on]
+    if skipped:
+        logger.info("[EcosystemSync] switched off in .env, not copied: %s", ", ".join(skipped))
+    if not tables:
+        logger.info("[EcosystemSync] every table is switched off - nothing to do.")
+        return
+
     source_conn = None
     target_conn = None
     try:
@@ -103,11 +122,7 @@ def run_ecosystem_incremental_sync():
         target_conn = get_target_connection()
 
         results = {}
-        for name, sync_fn in (
-            ("document_data", sync_document_data),
-            ("insights_data", sync_insights_data),
-            ("raw_materials_data", sync_raw_materials_data),
-        ):
+        for name, sync_fn in tables:
             inserted, updated = sync_fn(source_conn, target_conn)
             results[name] = (inserted, updated)
 

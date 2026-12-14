@@ -289,6 +289,10 @@ Delivery Challan, Invoice, Transfer Order, and RGP records arrive in `mfabric_*`
 
 The sync runs on a fixed interval via **APScheduler**, started with the backend in `main.py`, with an initial run on startup. IT Admins can also trigger a manual sync or read sync status/logs through the `/sync/*` endpoints. `csv_to_DB.py` uses a dedicated named logger (`logging.getLogger("csv_to_DB")`, `propagate=False`) so its output is preserved when imported by FastAPI — do not convert it to `logging.basicConfig()`.
 
+### Which tables the 12-hourly copy refreshes
+
+The copy from Bisleri_01 into bisleri_ecosystem (`ecosystem_sync`, at startup and every 12 hours) is switched per table in `bisleri-backend/.env`: `ECOSYSTEM_SYNC_DOCUMENT_DATA`, `ECOSYSTEM_SYNC_INSIGHTS_DATA`, `ECOSYSTEM_SYNC_RAW_MATERIALS_DATA` (all default to `true`). In Production, once the new app is live, set the insights and raw-materials switches to `false`: the new app owns those tables, and the copy would otherwise write the Bisleri_01 version over entries edited within the last 48 hours. Keep `ECOSYSTEM_SYNC_DOCUMENT_DATA=true` while the mfabric feed still lands in Bisleri_01. Restart the backend after changing a switch; the log says which tables were skipped.
+
 ### One-off catch-up scripts (`bisleri-backend/app/ecosystem_sync/`)
 
 Run from `bisleri-backend` in the `watsonx` environment. Both default to a **dry run** (report only, nothing changes) and need `--apply` to write. Bisleri_01 is only ever read.
