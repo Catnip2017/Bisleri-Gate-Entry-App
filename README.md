@@ -289,6 +289,15 @@ Delivery Challan, Invoice, Transfer Order, and RGP records arrive in `mfabric_*`
 
 The sync runs on a fixed interval via **APScheduler**, started with the backend in `main.py`, with an initial run on startup. IT Admins can also trigger a manual sync or read sync status/logs through the `/sync/*` endpoints. `csv_to_DB.py` uses a dedicated named logger (`logging.getLogger("csv_to_DB")`, `propagate=False`) so its output is preserved when imported by FastAPI — do not convert it to `logging.basicConfig()`.
 
+### One-off catch-up scripts (`bisleri-backend/app/ecosystem_sync/`)
+
+Run from `bisleri-backend` in the `watsonx` environment. Both default to a **dry run** (report only, nothing changes) and need `--apply` to write. Bisleri_01 is only ever read.
+
+| Command | What it does |
+|---|---|
+| `python -m app.ecosystem_sync.catchup_documents` | Compares `document_data` row counts per day in Bisleri_01 and bisleri_ecosystem over all history, and (with `--apply`) copies only the days that differ. Fixes documents that reached Bisleri_01 late with an old `document_date`, which the 7-day scheduled sync never sees. `--since YYYY-MM-DD` limits the comparison. |
+| `python -m app.ecosystem_sync.sync_last_login` | Copies a newer `last_login` from Bisleri_01 for users who kept using the old app after the user list was copied, so dormant-account reviews are accurate. Only touches `last_login`, only for users that already exist in bisleri_ecosystem, and never moves a date backwards. Users that exist only in Bisleri_01 are listed, not created. |
+
 ---
 
 ## Prerequisites
