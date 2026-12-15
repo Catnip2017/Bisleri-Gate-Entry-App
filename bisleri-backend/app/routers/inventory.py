@@ -836,7 +836,7 @@ def _need_reason(reason) -> str:
 
 
 def _warehouse_active_entry(db: Session, current_user: UsersMaster, entry_id: int):
-    """A saved line the operator may change: any active line of a warehouse assigned to him."""
+    """A saved line the operator may change: an active line of a warehouse assigned to him, dated today (older lines are locked)."""
     scope = user_scope(db, current_user)
     if scope["kind"] != "operator":
         raise HTTPException(status_code=403, detail="Only Bisleri Inventory Operators can change saved lines")
@@ -845,6 +845,8 @@ def _warehouse_active_entry(db: Session, current_user: UsersMaster, entry_id: in
         raise HTTPException(status_code=404, detail="Line not found (it may already be withdrawn)")
     if e.warehouse_code not in scope["warehouses"]:
         raise HTTPException(status_code=403, detail="This line belongs to a warehouse that is not assigned to you")
+    if e.inv_date != _today():
+        raise HTTPException(status_code=403, detail="Only today's lines can be edited or withdrawn. Older lines are locked.")
     return scope, e
 
 

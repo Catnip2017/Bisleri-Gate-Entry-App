@@ -293,6 +293,25 @@ def test_admin_can_try_entry_and_preview_viewer_layout(env):
     assert "batch_no" in op["results"][0]
 
 
+
+def test_only_todays_lines_can_be_edited_or_withdrawn(env):
+    """Older lines are locked for edit and withdraw (history stays readable)."""
+    as_, db = env
+    c = as_("op1")
+    _submit(c, line(quantity=5))
+    eid = _entries(c)["results"][0]["id"]
+    row = db.query(InventoryEntry).filter(InventoryEntry.id == eid).first()
+    row.inv_date = inv._today() - timedelta(days=1)          # the line is now yesterday's
+    db.commit()
+    r = c.patch(f"/inventory/entries/{eid}", json={"quantity": 9, "reason": "late fix"})
+    assert r.status_code == 403 and "locked" in r.json()["detail"]
+    r = c.post(f"/inventory/entries/{eid}/withdraw", json={"reason": "late"})
+    assert r.status_code == 403
+    assert c.get(f"/inventory/entries/{eid}/history").status_code == 200     # history still readable
+    row.inv_date = inv._today()                                # today again: allowed
+    db.commit()
+    assert c.patch(f"/inventory/entries/{eid}", json={"quantity": 9, "reason": "fix"}).status_code == 200
+
 # ── edit / withdraw / history ─────────────────────────────────────────────────
 def test_edit_withdraw_and_history(env):
     as_, db = env

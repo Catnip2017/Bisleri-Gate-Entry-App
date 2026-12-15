@@ -3,7 +3,7 @@
 // One screen inside AppShell; its pages show as the sidebar sub-menu on
 // desktop web and as tab buttons on phones / narrow windows:
 //
-//   Bisleri Inventory Operator : Dashboard · Inventory Entry · Inventory View · Inventory History
+//   Bisleri Inventory Operator : Inventory View (today, with today's numbers on top) · Inventory Entry · Inventory History
 //   Blinkit Inventory Viewer   : Inventory View · Inventory History
 //   IT Admin (Admin Hub tile)  : a switch at the top - 'Bisleri Operator' layout (all four pages) or
 //                                'Blinkit Viewer' layout (View + History).
@@ -542,8 +542,8 @@ function SkuSummary({ params, active, viewer, reloadKey }) {
   );
 }
 
-// ── Dashboard (operator) ─────────────────────────────────────────────────────
-function DashboardPage({ user, lookups, onGo, active, admin }) {
+// ── Today header (operator): welcome strip + today's numbers, shown at the top of Inventory View ──
+function TodayHeader({ user, lookups, onGo, active, admin, reloadKey }) {
   const whText = (lookups?.warehouses || []).map((w) => (w.name ? `${w.code} — ${w.name}` : w.code)).join('; ');
   const [d, setD] = useState(null);
   const [err, setErr] = useState('');
@@ -551,7 +551,7 @@ function DashboardPage({ user, lookups, onGo, active, admin }) {
     setErr('');
     try { setD(await inventoryAPI.dashboard()); } catch (e) { setErr(handleAPIError(e)); }
   }, []);
-  useEffect(() => { if (active) load(); }, [load, active]);   // fresh numbers each visit
+  useEffect(() => { if (active) load(); }, [load, active, reloadKey]);   // fresh numbers each visit and after an edit
   return (
     <View style={{ gap: 16 }}>
       <View style={[card, { flexDirection: 'row', alignItems: 'center', gap: 16, flexWrap: 'wrap' }]}>
@@ -562,7 +562,7 @@ function DashboardPage({ user, lookups, onGo, active, admin }) {
           <Text style={{ fontSize: 20, fontWeight: '800', color: C.deep }}>Welcome{user?.firstName ? `, ${user.firstName}` : ''}</Text>
           <Text style={{ fontSize: 13.5, color: C.sub, marginTop: 3 }}>
             {admin ? "All warehouses. Entry can be tried here, but IT Admin can't submit inventory."
-              : whText ? `Your warehouse: ${whText}. Record today's stock here. After Submit All a line can still be edited or withdrawn with a reason.`
+              : whText ? `Your warehouse: ${whText}. Record today's stock here. After Submit All a line can still be edited or withdrawn with a reason until midnight; older lines are locked.`
                 : 'No warehouse is assigned to your login yet. Please ask IT Admin.'}
           </Text>
         </View>
@@ -912,11 +912,10 @@ function Row({ cells, widths, head, tint, grows }) {
 // ── Inventory View (one date) / History (range) ──────────────────────────────
 const PAGE = 25;
 
-function EntriesPage({ mode, lookups, active, asViewer, readOnly }) {
+function EntriesPage({ mode, lookups, active, asViewer, readOnly, user, onGo }) {
   const today = lookups.today;
   const viewer = lookups.kind === 'viewer';
   const max = lookups.max_search_days || 92;
-  const [day, setDay] = useState(today);
   const [from, setFrom] = useState(addDays(today, -6));
   const [to, setTo] = useState(today);
   const [whSel, setWhSel] = useState([]);
@@ -930,9 +929,11 @@ function EntriesPage({ mode, lookups, active, asViewer, readOnly }) {
   const [reload, setReload] = useState(0);
   const [dlg, setDlg] = useState(null);      // { kind: 'edit' | 'withdraw' | 'history', row }
   const canEdit = lookups.kind === 'operator' && !asViewer && !readOnly;   // any operator of the warehouse; the server checks it
+  // Only today's lines can be edited or withdrawn; older lines are locked (the server enforces it too).
+  const isToday = (r) => r.inv_date === today;
   const canHistory = (lookups.kind === 'operator' || lookups.kind === 'admin') && !asViewer;
 
-  const range = mode === 'view' ? [day, day] : [from, to];
+  const range = mode === 'view' ? [today, today] : [from, to];   // Inventory View = today only; older dates are in History
   const rangeErr = !range[0] || !range[1] ? 'Pick the dates'
     : range[1] < range[0] ? "'To' date is before 'From' date"
       : daysBetween(range[0], range[1]) > max ? `Please choose at most ${max} days` : '';
@@ -987,7 +988,7 @@ function EntriesPage({ mode, lookups, active, asViewer, readOnly }) {
   );
   const actionsCell = (r) => (
     <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-      {canEdit && r.is_active !== false ? (
+      {canEdit && r.is_active !== false && isToday(r) ? (
         <TouchableOpacity onPress={() => setDlg({ kind: 'edit', row: r })} accessibilityRole="button" accessibilityLabel="Edit line" style={{ padding: 5 }}>
           <MaterialIcons name="edit" size={18} color={C.green} />
         </TouchableOpacity>
@@ -995,7 +996,7 @@ function EntriesPage({ mode, lookups, active, asViewer, readOnly }) {
       <TouchableOpacity onPress={() => setDlg({ kind: 'history', row: r })} accessibilityRole="button" accessibilityLabel="Line history" style={{ padding: 5 }}>
         <MaterialIcons name="history" size={18} color={C.sub} />
       </TouchableOpacity>
-      {canEdit && r.is_active !== false ? (
+      {canEdit && r.is_active !== false && isToday(r) ? (
         <TouchableOpacity onPress={() => setDlg({ kind: 'withdraw', row: r })} accessibilityRole="button" accessibilityLabel="Withdraw line" style={{ padding: 5 }}>
           <MaterialIcons name="delete-outline" size={18} color={C.red} />
         </TouchableOpacity>
@@ -1011,11 +1012,14 @@ function EntriesPage({ mode, lookups, active, asViewer, readOnly }) {
 
   return (
     <View style={{ gap: 14 }}>
+      {mode === 'view' && !viewer ? (
+        <TodayHeader user={user} lookups={lookups} onGo={onGo} active={active} admin={lookups.kind === 'admin' || readOnly} reloadKey={reload} />
+      ) : null}
       <View style={[card, { zIndex: 20 }]}>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12, alignItems: 'flex-start' }}>
           {mode === 'view' ? (
             <Field title="Date" minWidth={170} flex={0}>
-              <DateField value={dateOf(day)} onChange={(d) => setDay(isoOf(d))} />
+              <Text style={{ fontSize: 15, fontWeight: '700', color: C.deep, paddingTop: 10 }}>Today · {ddmmyyyy(today)}</Text>
             </Field>
           ) : (
             <>
@@ -1105,9 +1109,8 @@ function EntriesPage({ mode, lookups, active, asViewer, readOnly }) {
 
 // ── Page frame ───────────────────────────────────────────────────────────────
 const TABS = {
-  dashboard: { label: 'Dashboard', icon: 'dashboard' },
-  entry: { label: 'Inventory Entry', icon: 'add-box' },
   view: { label: 'Inventory View', icon: 'visibility' },
+  entry: { label: 'Inventory Entry', icon: 'add-box' },
   history: { label: 'Inventory History', icon: 'history' },
 };
 
@@ -1132,7 +1135,7 @@ export default function InventoryPortal() {
           try { if (typeof window !== 'undefined' && window.localStorage.getItem('inv_admin_layout') === 'viewer') lay = 'viewer'; } catch (e) { /* storage may be blocked */ }
           setLayoutState(lay);
         }
-        const first = (l.kind === 'operator' || (l.kind === 'admin' && lay === 'operator')) ? 'dashboard' : 'view';
+        const first = 'view';   // Inventory View is the landing tab for every layout
         setLookups(l); setTab(first); setVisited({ [first]: true });
       })
       .catch((e) => setError(handleAPIError(e)));
@@ -1149,13 +1152,12 @@ export default function InventoryPortal() {
   const isAdminKind = lookups?.kind === 'admin';
   // What the pages are told they are looking at (IT Admin: the chosen layout).
   const eff = !lookups ? null : isAdminKind ? { ...lookups, kind: layout === 'viewer' ? 'viewer' : 'operator' } : lookups;
-  const tabs = !eff ? [] : eff.kind === 'operator' ? ['dashboard', 'entry', 'view', 'history'] : ['view', 'history'];
+  const tabs = !eff ? [] : eff.kind === 'operator' ? ['view', 'entry', 'history'] : ['view', 'history'];
   const go = (t) => { setTab(t); setVisited((v) => ({ ...v, [t]: true })); };
   const setLayout = (lay) => {
     setLayoutState(lay);
     try { if (typeof window !== 'undefined') window.localStorage.setItem('inv_admin_layout', lay); } catch (e) { /* ignore */ }
-    if (lay === 'viewer' && (tab === 'dashboard' || tab === 'entry')) go('view');
-    if (lay === 'operator' && tab !== 'dashboard' && tab !== 'entry' && tab !== 'view' && tab !== 'history') go('dashboard');
+    if (lay === 'viewer' && tab === 'entry') go('view');
   };
   const isItAdmin = (user?.roles || []).includes('itadmin');
   const appNav = !lookups ? null : {
@@ -1226,9 +1228,8 @@ export default function InventoryPortal() {
                 </Text>
               </View>
             )}
-            {visited.dashboard && <View style={{ display: tab === 'dashboard' ? 'flex' : 'none' }}><DashboardPage user={user} lookups={lookups} onGo={go} active={tab === 'dashboard'} admin={isAdminKind} /></View>}
             {visited.entry && <View style={{ display: tab === 'entry' ? 'flex' : 'none' }}><EntryPage lookups={lookups} lines={lines} setLines={setLines} readOnly={isAdminKind} /></View>}
-            {visited.view && <View style={{ display: tab === 'view' ? 'flex' : 'none' }}><EntriesPage mode="view" lookups={eff} active={tab === 'view'} asViewer={isAdminKind && layout === 'viewer'} readOnly={isAdminKind} /></View>}
+            {visited.view && <View style={{ display: tab === 'view' ? 'flex' : 'none' }}><EntriesPage mode="view" lookups={eff} active={tab === 'view'} asViewer={isAdminKind && layout === 'viewer'} readOnly={isAdminKind} user={user} onGo={go} /></View>}
             {visited.history && <View style={{ display: tab === 'history' ? 'flex' : 'none' }}><EntriesPage mode="history" lookups={eff} active={tab === 'history'} asViewer={isAdminKind && layout === 'viewer'} readOnly={isAdminKind} /></View>}
           </>
         )}
