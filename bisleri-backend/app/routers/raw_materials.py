@@ -18,6 +18,16 @@ from typing import List
 
 router = APIRouter(prefix="/rm", tags=["Raw Materials"])
 
+# Placeholder document numbers: guards type these for a vehicle that carries no
+# document. They are not real documents, so the Gate-In / Gate-Out pairing check
+# must not apply to them (same rule the old Production code had).
+PLACEHOLDER_DOC_NOS = {"", "0", "na", "n/a", "nil", "-", "--"}
+
+
+def is_placeholder_doc_no(document_no) -> bool:
+    return (document_no or "").strip().lower() in PLACEHOLDER_DOC_NOS
+
+
 
 def check_rm_document_movement_allowed(db: Session, document_no: str, gate_type: str):
     gate_in_count = db.query(func.count(RawMaterialsData.id)).filter(
@@ -80,10 +90,11 @@ def create_raw_materials_entry(
             # 🔹 Normalize document_no for regular entries
             doc_no = entry.document_no.strip() if entry.document_no else ""
 
-            # Run duplicate-movement check
-            allowed, reason = check_rm_document_movement_allowed(db, doc_no, entry.gate_type)
-            if not allowed:
-                raise HTTPException(status_code=409, detail=reason)
+            # Run duplicate-movement check (not for placeholders like NA / 0 / -)
+            if not is_placeholder_doc_no(doc_no):
+                allowed, reason = check_rm_document_movement_allowed(db, doc_no, entry.gate_type)
+                if not allowed:
+                    raise HTTPException(status_code=409, detail=reason)
 
         # Name of party, description, quantity are always provided by the user
         name_of_party = entry.name_of_party.strip()
